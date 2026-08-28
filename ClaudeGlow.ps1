@@ -227,18 +227,23 @@ function Test-FocusMovedToTerminal {
 # --- Main loop -------------------------------------------------------------
 Sync-Window
 
+$script:Tick = 0
+
 $timer = New-Object System.Windows.Threading.DispatcherTimer
 $timer.Interval = [TimeSpan]::FromMilliseconds($PollMs)
 $timer.Add_Tick({
-    # ponytail: polling, not FileSystemWatcher + SetWinEventHook. One 150ms tick
-    # covers the flag file, focus changes and monitor hotplug with no event
-    # marshalling and no dropped notifications. Swap in real event hooks only if
-    # the idle cost ever shows up in a profile.
+    # ponytail: polling, not FileSystemWatcher + SetWinEventHook. One tick covers
+    # the flag file, focus changes and monitor hotplug with no event marshalling
+    # and no dropped notifications. Everything on this path is a raw .NET or
+    # Win32 call rather than a cmdlet: at ~7 ticks a second, cmdlet dispatch and
+    # parameter binding cost more than the work itself.
     try {
-        Sync-Window
-        $want = Test-Path -LiteralPath $FlagPath
+        # Monitors are hotplugged about once a day, not seven times a second.
+        if (($script:Tick++ % 13) -eq 0) { Sync-Window }
+
+        $want = [System.IO.File]::Exists($FlagPath)
         if ($want -and (Test-FocusMovedToTerminal)) {
-            Remove-Item -LiteralPath $FlagPath -Force -ErrorAction SilentlyContinue
+            try { [System.IO.File]::Delete($FlagPath) } catch { }
             $want = $false
         } elseif (-not $want) {
             [void] (Test-FocusMovedToTerminal)   # keep focus history warm while idle
