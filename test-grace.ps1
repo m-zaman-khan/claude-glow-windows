@@ -1,18 +1,13 @@
 <#
   When the glow is allowed to appear.
 
-  Focus is used only to DELAY the glow, never to clear it: four Claude tabs are
-  one editor process, so "the editor is focused" is no evidence you have seen any
-  particular session. A wrong guess here makes the glow late, never lost.
-
       powershell -ExecutionPolicy Bypass -File test-grace.ps1
 
-  Windows refuses SetForegroundWindow from a background process, so this does not
-  try to move focus around - it would skip or, worse, silently assert against a
-  state it never reached. Instead focus is left alone and -Hosts is pointed at,
-  or away from, whatever happens to be frontmost. That drives the same
-  IsHostFocused branch deterministically, and works on a CI runner with no
-  editor installed.
+  Which window is focused is deliberately not part of the rule. Four chat tabs
+  are one editor process, and a terminal in another window is a Claude host too,
+  so "a Claude window is frontmost" says nothing about whether you can see the
+  session that is asking. Every version that consulted focus swallowed signals
+  from sessions in other windows.
 #>
 #Requires -Version 5.1
 $ErrorActionPreference = 'Stop'
@@ -21,8 +16,6 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 Add-Type -Namespace G -Name W -MemberDefinition @'
   [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(System.IntPtr v);
-  [DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow();
-  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr h, out uint pid);
 '@
 [G.W]::SetProcessDpiAwarenessContext([IntPtr] -4) | Out-Null
 
@@ -31,16 +24,6 @@ $sess  = Join-Path $state 'sessions'
 $fails = 0
 function Assert { param([string] $N, [bool] $C)
     if ($C) { Write-Host "  ok   $N" } else { Write-Host "  FAIL $N" -ForegroundColor Red; $script:fails++ } }
-
-function Get-ForegroundName {
-    $h = [G.W]::GetForegroundWindow()
-    if ($h -eq [IntPtr]::Zero) { return '' }
-    $fpid = 0
-    [G.W]::GetWindowThreadProcessId($h, [ref] $fpid) | Out-Null
-    $p = Get-Process -Id $fpid -ErrorAction SilentlyContinue
-    if ($p) { return $p.ProcessName }
-    return ''
-}
 
 function Get-Warmth {
     $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
@@ -61,97 +44,57 @@ $exe = Build-GlowExe -SourcePath (Join-Path (Split-Path -Parent $MyInvocation.My
                      -OutputPath (Join-Path $env:TEMP "claude-glow-grace-$PID.exe")
 if (-not $exe) { Write-Host 'FAIL could not compile Glow.cs' -ForegroundColor Red; exit 1 }
 
-$fg = Get-ForegroundName
-if (-not $fg) { Write-Host 'FAIL no foreground window to test against' -ForegroundColor Red; exit 1 }
-Write-Host "foreground during this run: $fg"
-
-function Start-Overlay {
-    # 2s / 8s / 3s instead of 3s / 90s / 5s so the test finishes quickly.
-    param([string] $Hosts)
-    Get-Content (Join-Path $state 'pid') -ErrorAction SilentlyContinue |
-        ForEach-Object { Stop-Process -Id $_ -Force -ErrorAction SilentlyContinue }
-    Start-Sleep -Milliseconds 600
-    Get-ChildItem $sess -File -ErrorAction SilentlyContinue | Remove-Item -Force
-    Remove-Item (Join-Path $state 'glow') -Force -ErrorAction SilentlyContinue
-    $p = Start-Process $exe -PassThru -WindowStyle Hidden `
-         -ArgumentList '-GraceMs', '2000', '-GraceFocusedMs', '8000', '-DoneTtlMs', '3000', '-Hosts', $Hosts
-    Start-Sleep -Seconds 3
-    return $p
-}
+# 2s grace, 3s ttl instead of 3s / 5s so the run stays short.
+Get-Content (Join-Path $state 'pid') -ErrorAction SilentlyContinue |
+    ForEach-Object { Stop-Process -Id $_ -Force -ErrorAction SilentlyContinue }
+Start-Sleep -Milliseconds 600
+New-Item -ItemType Directory -Path $sess -Force | Out-Null
+Get-ChildItem $sess -File -ErrorAction SilentlyContinue | Remove-Item -Force
+Remove-Item (Join-Path $state 'glow') -Force -ErrorAction SilentlyContinue
+$p = Start-Process $exe -PassThru -WindowStyle Hidden -ArgumentList '-GraceMs','2000','-DoneTtlMs','3000'
+Start-Sleep -Seconds 3
+$base = Get-Warmth
 
 Write-Host ''
-Write-Host '=== A. a Claude window is frontmost: you are reading, so stay quiet ==='
-$p = Start-Overlay -Hosts $fg          # frontmost counts as a Claude host
-$base = Get-Warmth
-New-Item -ItemType File -Path (Join-Path $sess 'sess-reading') -Force | Out-Null   # blocked marker
-Start-Sleep -Seconds 4
-Assert 'quiet while you read (4s < 8s focused grace)' (((Get-Warmth) - $base) -lt 8)
-Start-Sleep -Seconds 7
-Assert 'but it arrives if you keep ignoring it (11s > 8s)' (((Get-Warmth) - $base) -gt 8)
-Stop-Process -Id $p.Id -Force
-
-Write-Host ''
-Write-Host '=== B. some other app is frontmost: light up quickly ==='
-$p = Start-Overlay -Hosts 'no-such-process-exists'   # frontmost is NOT a host
-$base = Get-Warmth
-New-Item -ItemType File -Path (Join-Path $sess 'sess-away') -Force | Out-Null
-Start-Sleep -Seconds 4
-Assert 'lights up quickly (4s > 2s unfocused grace)' (((Get-Warmth) - $base) -gt 8)
-Get-ChildItem $sess -File | Remove-Item -Force
+Write-Host '=== a finished turn: brief, then gone by itself ==='
+New-Item -ItemType File -Path (Join-Path $sess 'sess-done.done') -Force | Out-Null
+Start-Sleep -Milliseconds 1200
+Assert 'silent inside the grace (1.2s < 2s)'  (((Get-Warmth) - $base) -lt 8)
 Start-Sleep -Seconds 2
-Assert 'and clears once that session is answered' ([Math]::Abs((Get-Warmth) - $base) -lt 6)
-Stop-Process -Id $p.Id -Force
+Assert 'lights up after the grace'            (((Get-Warmth) - $base) -gt 8)
+Start-Sleep -Seconds 4
+Assert 'expires on its own'                   (((Get-Warmth) - $base) -lt 8)
+Assert 'and the spent marker is cleaned up'   (-not (Test-Path (Join-Path $sess 'sess-done.done')))
 
 Write-Host ''
-Write-Host '=== D. finished turn expires; a block does not ==='
-$p = Start-Overlay -Hosts 'no-such-process-exists'   # 2s grace, 3s done ttl
-$base = Get-Warmth
-New-Item -ItemType File -Path (Join-Path $sess 'sess-x.done') -Force | Out-Null
+Write-Host '=== a block: stays until dealt with, whatever is focused ==='
+New-Item -ItemType File -Path (Join-Path $sess 'sess-blocked') -Force | Out-Null
 Start-Sleep -Seconds 3
-Assert 'answer-ready glows'                 (((Get-Warmth) - $base) -gt 8)
-Start-Sleep -Seconds 5
-Assert 'and expires on its own'             (((Get-Warmth) - $base) -lt 8)
-Assert 'the spent marker is cleaned up'     (-not (Test-Path (Join-Path $sess 'sess-x.done')))
-
-New-Item -ItemType File -Path (Join-Path $sess 'sess-y') -Force | Out-Null
-Start-Sleep -Seconds 3
-Assert 'a block glows'                      (((Get-Warmth) - $base) -gt 8)
+Assert 'lights up'                            (((Get-Warmth) - $base) -gt 8)
 Start-Sleep -Seconds 6
-Assert 'and does NOT expire'                (((Get-Warmth) - $base) -gt 8)
-Assert 'its marker survives'                (Test-Path (Join-Path $sess 'sess-y'))
-Get-ChildItem $sess -File | Remove-Item -Force
-Start-Sleep -Seconds 2
-Assert 'clears once dealt with'             ([Math]::Abs((Get-Warmth) - $base) -lt 6)
-Stop-Process -Id $p.Id -Force
+Assert 'does NOT expire'                      (((Get-Warmth) - $base) -gt 8)
+Assert 'its marker survives'                  (Test-Path (Join-Path $sess 'sess-blocked'))
 
 Write-Host ''
-Write-Host '=== E. a finished turn stays silent while you are looking at Claude ==='
-$p = Start-Overlay -Hosts $fg          # frontmost counts as a Claude host
-$base = Get-Warmth
-New-Item -ItemType File -Path (Join-Path $sess 'sess-read.done') -Force | Out-Null
-Start-Sleep -Seconds 4
-Assert 'no glow at all while focused'   (((Get-Warmth) - $base) -lt 8)
-Start-Sleep -Seconds 7
-Assert 'still none once it is spent'    (((Get-Warmth) - $base) -lt 8)
-Assert 'and it does not linger'         (-not (Test-Path (Join-Path $sess 'sess-read.done')))
-Stop-Process -Id $p.Id -Force
+Write-Host '=== a session in another window still reaches you ==='
+# This is the case focus used to swallow: a block raised by the extension while
+# you sit in a terminal, which was also treated as a Claude window.
+Assert 'still lit while this very terminal is frontmost' (((Get-Warmth) - $base) -gt 8)
 
 Write-Host ''
-Write-Host '=== C. four tabs: #1 waits while you work in the same editor ==='
-$p = Start-Overlay -Hosts $fg
-$base = Get-Warmth
-New-Item -ItemType File -Path (Join-Path $sess 'chat-one') -Force | Out-Null
-New-Item -ItemType File -Path (Join-Path $sess 'chat-four') -Force | Out-Null
+Write-Host '=== several sessions are independent ==='
+New-Item -ItemType File -Path (Join-Path $sess 'sess-other') -Force | Out-Null
 Start-Sleep -Seconds 3
-Remove-Item (Join-Path $sess 'chat-four') -Force       # you answered #4
-Start-Sleep -Seconds 8
-Assert 'answering #4 does not clear #1'      (Test-Path (Join-Path $sess 'chat-one'))
-Assert '#1 still reaches you, editor focused' (((Get-Warmth) - $base) -gt 8)
-Get-ChildItem $sess -File | Remove-Item -Force
+Remove-Item (Join-Path $sess 'sess-other') -Force          # you answered that one
 Start-Sleep -Seconds 2
-Assert 'dark once #1 is answered too' ([Math]::Abs((Get-Warmth) - $base) -lt 6)
-Stop-Process -Id $p.Id -Force
+Assert 'answering one does not clear the other' (Test-Path (Join-Path $sess 'sess-blocked'))
+Assert 'and it is still lit'                    (((Get-Warmth) - $base) -gt 8)
 
+Remove-Item (Join-Path $sess 'sess-blocked') -Force
+Start-Sleep -Seconds 2
+Assert 'dark once the last one is dealt with'   ([Math]::Abs((Get-Warmth) - $base) -lt 6)
+
+Stop-Process -Id $p.Id -Force
 Start-Sleep -Milliseconds 400
 Remove-Item $exe -Force -ErrorAction SilentlyContinue
 Write-Host ''

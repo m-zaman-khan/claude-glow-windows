@@ -213,11 +213,6 @@ That distinction is what stops an idle tab holding the screen hostage. A session
 you finished with twenty minutes ago is not asking for anything, so it stops
 glowing; a permission prompt genuinely is, so it does not.
 
-A finished turn also never glows at all while a Claude window is frontmost — you
-can watch the answer arrive, so there is nothing to signal. It expires quietly in
-the background rather than queueing up to fire the moment you switch away from
-something you have already read.
-
 | Event | Glow | Why |
 | --- | --- | --- |
 | `Stop` | finished | Claude finished its turn — worth a glance, not a standing demand |
@@ -232,30 +227,26 @@ Notable exclusions: `Notification` filters out `idle_prompt` and `auth_success`,
 which are informational and would cause false glows. `SubagentStop` is not wired —
 subagent completion isn't something you need to react to.
 
-**Focusing an app never clears the glow — it only delays it.** An earlier version
-cleared on focus, which is wrong the moment you run more than one session: four
-Claude Code tabs in one editor are a single `Cursor.exe`, all titled `claude`, so
-the overlay cannot tell which one you are looking at. Focusing the editor to read
-tab #4 would wipe tab #1's request and you would never learn it had asked.
+**Which window is focused is not part of the rule.** Earlier versions used it —
+first to clear the glow, then to delay it — and both swallowed signals. Four chat
+tabs are one `Cursor.exe`, all titled `claude`, and a terminal in another window
+is a Claude host too, so "a Claude window is frontmost" says nothing about
+whether you can actually see the session that is asking. A block raised in the
+editor while you sit in a terminal has to reach you.
 
-Instead a session has to have been waiting a while before it is worth lighting
-the screen:
+So the rule depends only on how long a session has been waiting, and on which
+kind of waiting it is:
 
-| Frontmost window | Waits before glowing |
-| --- | --- |
-| Anything else — browser, chat, another desktop | `-GraceMs`, default **3s** |
-| A Claude host: terminal, VS Code, Cursor, JetBrains… | `-GraceFocusedMs`, default **90s** |
+| | Glows after | Then |
+| --- | --- | --- |
+| Finished turn | `-GraceMs`, default **3s** | fades by itself after `-DoneTtlMs`, default **5s** |
+| Blocked | `-GraceMs`, default **3s** | stays until you deal with it |
 
-So reading a reply in the editor stays quiet, because you answer inside 90
-seconds. Step away to a browser and it lights up in 3. And a tab you left
-unanswered still reaches you after 90 seconds even while the editor is focused —
-late, but never lost. That asymmetry is the whole point: a wrong guess about
-focus can only delay the signal, never drop it.
+The grace means answering straight away never flashes at you. The TTL means a
+tab you finished with stops asking for attention. Nothing else is inferred.
 
-So each session's glow clears only when that session is genuinely attended to —
-it gets a prompt, runs a tool, or ends. The glow means exactly "at least one
-session is still waiting". When you know you have seen everything, left-click the
-tray icon (or **Dismiss all** in its menu) to clear the lot at once.
+When you know you have seen everything, left-click the tray icon (or **Dismiss
+all** in its menu) to clear the lot.
 
 ## Configuration
 
@@ -272,10 +263,8 @@ Pass values on the command line:
 | `-Thickness` | `42` | Band width in device-independent pixels (scales with monitor DPI) |
 | `-FadeMs` | `180` | Fade duration on and off |
 | `-PollMs` | `150` | How often the flag file and foreground window are checked |
-| `-GraceMs` | `3000` | Wait before glowing when another app is frontmost |
-| `-GraceFocusedMs` | `90000` | Wait before glowing when a Claude host window is frontmost |
+| `-GraceMs` | `3000` | How long a session must wait before it is worth glowing |
 | `-DoneTtlMs` | `5000` | How long a finished turn glows before fading by itself |
-| `-Hosts` | terminals, VS Code, Cursor, JetBrains, Claude | Process names treated as Claude host windows |
 
 To make a change stick, edit the Startup shortcut's arguments
 (`shell:startup` → *Claude Code Glow*), or change the defaults at the top of

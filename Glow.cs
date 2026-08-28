@@ -16,6 +16,16 @@
 //  Measured: 30MB working set, 20MB private, ~0.3% idle CPU, 7 threads, from a
 //  20KB exe - against 130MB / 93MB / 14 threads for the PowerShell build this
 //  replaces.
+//
+//  There are two kinds of waiting, and conflating them is what made earlier
+//  versions glow constantly: a finished turn is an FYI that expires by itself,
+//  while a session blocked on a permission prompt holds the screen until it is
+//  dealt with. See GlowWanted.
+//
+//  Which window is focused is deliberately not consulted. Four chat tabs are one
+//  editor process and a terminal in another window is a Claude host too, so
+//  "a Claude window is frontmost" says nothing about whether you can see the
+//  session that is asking. Earlier versions used it and swallowed signals.
 
 using System;
 using System.Collections.Generic;
@@ -70,11 +80,6 @@ static class Glow
     [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr h, IntPtr dc);
     [DllImport("user32.dll")] static extern bool UpdateLayeredWindow(IntPtr h, IntPtr dst, ref POINT pd, ref SIZE ps, IntPtr src, ref POINT psrc, int key, ref BLENDFUNCTION bf, int flags);
     [DllImport("user32.dll")] static extern IntPtr LoadCursor(IntPtr h, int c);
-    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
-    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
-    [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(int access, bool inherit, uint pid);
-    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr h, int flags, StringBuilder buf, ref int size);
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
     [DllImport("user32.dll")] static extern IntPtr SetTimer(IntPtr h, IntPtr id, uint ms, IntPtr proc);
     [DllImport("user32.dll")] static extern bool KillTimer(IntPtr h, IntPtr id);
@@ -107,7 +112,6 @@ static class Glow
     const uint TPM_RIGHTBUTTON = 0x0002;
     const uint NIM_ADD = 0, NIM_DELETE = 2;
     const uint NIF_MESSAGE = 0x01, NIF_ICON = 0x02, NIF_TIP = 0x04;
-    const int PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
     static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
     const uint SWP_NOSIZE = 0x0001, SWP_NOMOVE = 0x0002, SWP_NOACTIVATE = 0x0010;
     static readonly IntPtr ID_POLL = (IntPtr)1, ID_FADE = (IntPtr)2;
@@ -119,27 +123,13 @@ static class Glow
     static int _thickness   = 42;
     static int _fadeMs      = 180;
     static int _pollMs      = 150;
-    // A session must wait this long before it is worth lighting the screen.
-    // Short when you are in some other app, long when a Claude host window is
-    // frontmost - there you are already looking at Claude and a glowing border
-    // tells you nothing. Focus only ever delays the glow, never cancels it, so
-    // when the guess is wrong the signal arrives late rather than never - which
-    // matters, because four chat tabs are one process and it cannot tell which
-    // one you are reading.
-    static int _graceMs        = 3000;
-    static int _graceFocusedMs = 90000;
+    // A session must wait this long before it is worth lighting the screen, so
+    // that answering straight away never flashes at you.
+    static int _graceMs = 3000;
     // How long a finished turn is worth showing. It is an FYI, not a demand:
     // once it has caught your eye it is spent, and an idle tab must not hold the
     // screen. Blocked sessions ignore this and stay until they are dealt with.
     static int _doneTtlMs      = 5000;
-    static readonly HashSet<string> _hosts =
-        new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
-            "WindowsTerminal", "powershell", "pwsh", "cmd", "mintty", "alacritty",
-            "wezterm-gui", "kitty", "Hyper", "Tabby", "WarpTerminal",
-            "Code", "Code - Insiders", "Cursor", "windsurf", "Kiro",
-            "idea64", "pycharm64", "webstorm64", "phpstorm64", "rider64",
-            "goland64", "clion64", "rubymine64", "studio64", "Claude"
-        };
     // ------------------------------------------------------------- state
     static string _stateDir, _sessionDir, _flagPath, _logPath;
     static readonly List<Strip> _strips = new List<Strip>();
@@ -150,7 +140,7 @@ static class Glow
     static string _screenSig = "";
     static string _lastError = "";
     static int _errorRepeat;
-    static Mutex _mutex;
+    static Mutex _mutex;                           // must outlive Main; a local is collectable
 
     // ------------------------------------------------------------- strip
     sealed class Strip
@@ -254,6 +244,10 @@ static class Glow
 
     static void ParseArgs(string[] a)
     {
+        // Every failure here keeps the default and says nothing. A typo in the
+        // installer's argument list must not stop the overlay from starting -
+        // a slightly wrong colour is better than no glow and no window to
+        // report it from. Length - 1 because a trailing flag has no value.
         for (int i = 0; i < a.Length - 1; i++) {
             string k = a[i].TrimStart('-', '/').ToLowerInvariant();
             string v = a[i + 1];
@@ -265,13 +259,7 @@ static class Glow
                     case "fadems":    _fadeMs = int.Parse(v, CultureInfo.InvariantCulture); i++; break;
                     case "pollms":    _pollMs = Math.Max(30, int.Parse(v, CultureInfo.InvariantCulture)); i++; break;
                     case "gracems":        _graceMs = Math.Max(0, int.Parse(v, CultureInfo.InvariantCulture)); i++; break;
-                    case "gracefocusedms": _graceFocusedMs = Math.Max(0, int.Parse(v, CultureInfo.InvariantCulture)); i++; break;
                     case "donettlms":      _doneTtlMs = Math.Max(0, int.Parse(v, CultureInfo.InvariantCulture)); i++; break;
-                    case "hosts":
-                        _hosts.Clear();
-                        foreach (string t in v.Split(',')) { string n = t.Trim(); if (n.Length > 0) _hosts.Add(n); }
-                        i++;
-                        break;
                 }
             } catch { }
         }
@@ -381,31 +369,12 @@ static class Glow
     }
 
     // --------------------------------------------------------------- glow
-    static bool IsHostFocused()
-    {
-        IntPtr fg = GetForegroundWindow();
-        if (fg == IntPtr.Zero) return false;
-        uint pid;
-        GetWindowThreadProcessId(fg, out pid);
-        if (pid == 0) return false;
-        IntPtr h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
-        if (h == IntPtr.Zero) return false;
-        try {
-            StringBuilder sb = new StringBuilder(1024);
-            int len = sb.Capacity;
-            if (!QueryFullProcessImageName(h, 0, sb, ref len)) return false;
-            return _hosts.Contains(Path.GetFileNameWithoutExtension(sb.ToString()));
-        } finally { CloseHandle(h); }
-    }
-
     static bool GlowWanted()
     {
         if (_paused) return false;
         // The manual flag is a deliberate test, so it lights up at once.
         try { if (File.Exists(_flagPath)) return true; } catch { }
 
-        bool focused = IsHostFocused();
-        int grace = focused ? _graceFocusedMs : _graceMs;
         DateTime now = DateTime.UtcNow;
         bool wanted = false;
         List<string> spent = null;
@@ -416,19 +385,13 @@ static class Glow
                 // The launcher writes the file the moment the session starts
                 // waiting, so its timestamp is how long it has been waiting.
                 try { age = (now - File.GetLastWriteTimeUtc(f)).TotalMilliseconds; } catch { continue; }
+                if (age < _graceMs) continue;
+
                 if (!f.EndsWith(".done", StringComparison.OrdinalIgnoreCase)) {
-                    // Blocked: holds the screen, once it has waited out the grace.
-                    if (age >= grace) wanted = true;
+                    wanted = true;              // blocked: holds the screen
                     continue;
                 }
-
-                // Finished turns never glow while you are looking at Claude - you
-                // can see the answer arrive. They still age out on the unfocused
-                // clock so they do not queue up and fire the moment you switch
-                // away from something you already read.
-                if (age < _graceMs) continue;
-                if (!focused && age < _graceMs + _doneTtlMs) { wanted = true; continue; }
-                if (age < _graceMs + _doneTtlMs) continue;   // focused: silent, not yet spent
+                if (age < _graceMs + _doneTtlMs) { wanted = true; continue; }
 
                 // A finished turn you did not come back for. Drop it, or an idle
                 // tab would keep the directory non-empty forever.
