@@ -5,8 +5,8 @@
 
       powershell -ExecutionPolicy Bypass -File test-overlay.ps1
 
-  Stop claude-glow first if it is already running, or the single-instance mutex
-  will turn the copy this test starts straight back off.
+  Stops a running claude-glow first, since the single-instance mutex would
+  otherwise turn the copy this test starts straight back off.
 #>
 #Requires -Version 5.1
 $ErrorActionPreference = 'Stop'
@@ -41,7 +41,17 @@ function Assert { param([string]$N, [bool]$C)
 
 Remove-Item $flag, $err, $out -Force -ErrorAction SilentlyContinue
 
-$p = Start-Process $overlay -PassThru -WindowStyle Hidden -RedirectStandardError $err -RedirectStandardOutput $out
+# A running copy holds the single-instance mutex and this one would exit at once.
+Get-Content (Join-Path $env:LOCALAPPDATA 'claude-glow\pid') -ErrorAction SilentlyContinue |
+    ForEach-Object { Stop-Process -Id $_ -Force -ErrorAction SilentlyContinue }
+Start-Sleep -Milliseconds 600
+Get-ChildItem (Join-Path $env:LOCALAPPDATA 'claude-glow\sessions') -File -ErrorAction SilentlyContinue |
+    Remove-Item -Force
+
+# Grace off: this file is about geometry and pixels. When the glow is allowed to
+# appear is a timing question, and test-grace.ps1 owns it.
+$p = Start-Process $overlay -PassThru -WindowStyle Hidden -RedirectStandardError $err -RedirectStandardOutput $out `
+     -ArgumentList '-GraceMs', '0', '-GraceFocusedMs', '0'
 Start-Sleep -Seconds 5
 
 if ($p.HasExited) {

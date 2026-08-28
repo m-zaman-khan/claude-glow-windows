@@ -28,10 +28,9 @@ jobs:
         run: .\test-hooks.ps1
 
   overlay:
-    # Creates real WPF windows, so it needs a desktop. GitHub's Windows runners
-    # normally provide one, but that is not a contract they make: this job is
-    # informational and does not gate the build. Read its log if the geometry
-    # ever looks wrong.
+    # Creates real windows and reads pixels back, so it needs a desktop.
+    # GitHub's Windows runners normally provide one, but that is not a contract
+    # they make: this job is informational and does not gate the build.
     name: overlay (informational)
     runs-on: windows-latest
     continue-on-error: true
@@ -40,6 +39,9 @@ jobs:
       - name: Window geometry per monitor
         shell: powershell
         run: .\test-overlay.ps1
+      - name: When the glow is allowed to appear
+        shell: powershell
+        run: .\test-grace.ps1
       - name: Overlay log
         if: always()
         shell: powershell
