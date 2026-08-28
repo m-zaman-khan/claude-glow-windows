@@ -20,10 +20,25 @@ which does the same thing on macOS via Hammerspoon.
 - [Claude Code](https://code.claude.com/docs) on native Windows
 
 No Hammerspoon-equivalent to install, no .NET SDK, no build step, no `jq`. The
-overlay is a single PowerShell script driving WPF.
+overlay is a single PowerShell script drawing through Win32 directly.
 
-**Not supported yet:** Claude Code running inside WSL. The hooks would fire in
-Linux and never reach the Windows overlay. See [Known limitations](#known-limitations).
+Claude Code running inside **WSL** is supported — see [WSL](#wsl).
+
+### Resource usage
+
+Measured on a two-monitor mixed-DPI setup (1920×1080 + 2256×1504), idle:
+
+| | |
+| --- | --- |
+| CPU | ~0.55% |
+| Working set | ~147 MB |
+| Private bytes | ~102 MB |
+
+Roughly 67 MB of that is the Windows PowerShell host itself, which is the floor
+for anything written as a `.ps1`. The drawing layer deliberately does not use
+WPF: an earlier build did, and WPF's render stack plus per-window backbuffers
+cost an extra ~70 MB and about double the idle CPU, for four gradient rectangles
+that change twice a minute.
 
 ## Install
 
@@ -49,6 +64,36 @@ Startup shortcut.
 The overlay runs from wherever you cloned it, so `git pull` is enough to update
 and moving or deleting the clone will break the Startup shortcut.
 
+### WSL
+
+Claude Code running inside WSL fires its hooks in Linux, so they need Linux paths
+pointing at the same flag file. Add `-Wsl`:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File install.ps1 -Wsl
+```
+
+That wires your WSL **default** distro in addition to Windows; pass
+`-WslDistro Ubuntu` to choose another. The overlay itself still runs on the
+Windows side — only the hooks go into the distro, at
+`~/.claude/settings.json`, reached over `\\wsl.localhost\`.
+
+The Linux hooks call that distro's own `touch` and `rm`, resolved at install time
+with `command -v`, so distros that keep coreutils in `/bin` rather than `/usr/bin`
+work too. Restart Claude Code inside WSL afterwards.
+
+`uninstall.ps1` cleans WSL hooks automatically whether or not you used `-Wsl`.
+
+## Tray icon
+
+The overlay puts a dot in the notification area, coloured to match your glow.
+Right-click it for:
+
+- **Test glow** — raise the flag by hand, to check the overlay without waiting on Claude
+- **Pause / Resume** — ignore the flag entirely, for demos and screen shares
+- **Open log** — the log described under [Troubleshooting](#troubleshooting)
+- **Exit** — stop the overlay (it comes back at next login; use `uninstall.ps1` to remove it for good)
+
 ## Uninstall
 
 ```powershell
@@ -68,11 +113,17 @@ spawns `cmd.exe` directly with no shell in front of it — about 10ms, versus
 ~300ms to boot PowerShell on every single `PostToolUse`. They are also marked
 `async` so they never block Claude Code.
 
-**The overlay** (`ClaudeGlow.ps1`) runs resident and draws one borderless,
-topmost, click-through WPF window per monitor, each holding four gradient
-rectangles that fade from the glow colour at the screen edge to fully
-transparent inward. A single 150ms timer watches the flag file, the foreground
-window, and the monitor layout.
+**The overlay** (`ClaudeGlow.ps1`) runs resident and puts one borderless,
+topmost, click-through window on each monitor. Each surface — four gradient bands
+fading from the glow colour at the screen edge to fully transparent inward — is
+drawn once into a premultiplied ARGB bitmap and pushed with
+`UpdateLayeredWindow`. Fading in and out just re-blends that cached bitmap at a
+different constant alpha, so nothing repaints after startup. Band thickness is
+scaled by each monitor's own DPI, so it looks the same size on a 4K laptop panel
+as on a 1080p external.
+
+A single 150ms timer watches the flag file, the foreground window, and the
+monitor layout.
 
 ### Which events fire the glow
 
@@ -152,9 +203,12 @@ powershell -ExecutionPolicy Bypass -File test-overlay.ps1   # window geometry pe
 config: it checks that merging is idempotent, that unrelated hooks survive both
 install and uninstall, and that uninstall leaves no empty scaffolding behind.
 
-`test-overlay.ps1` starts the overlay and asserts that exactly one click-through
-window lands on each monitor at the correct *physical* pixel bounds. Stop
-claude-glow before running it.
+`test-overlay.ps1` starts the overlay, asserts that exactly one click-through
+window lands on each monitor at the correct *physical* pixel bounds, then reads
+pixels back off the desktop to confirm the glow is genuinely on screen and leaves
+no residue when cleared. That last check matters: `UpdateLayeredWindow` fails
+*silently* if the bitmap isn't premultiplied — the window exists, the geometry is
+right, and nothing is drawn. Stop claude-glow before running it.
 
 Both run in CI on `windows-latest`. The hook tests run twice, under Windows
 PowerShell 5.1 and PowerShell 7, because the two differ on `ConvertTo-Json`. The
@@ -207,16 +261,18 @@ layout and the window rects side by side.
 
 ## Known limitations
 
-- **WSL is not supported.** Hooks fired inside WSL can't reach the Windows
-  overlay. Writing the flag to `/mnt/c/Users/<you>/AppData/Local/claude-glow/glow`
-  would work; it just isn't wired up.
 - **Exclusive-fullscreen apps cover the overlay.** Games and some video players
   bypass the compositor entirely. Borderless-fullscreen is fine. The macOS
   version has the same limitation.
 - **The glow is global, not per-session.** Two Claude Code sessions share one
   flag file, so a prompt submitted in one clears a glow raised by the other.
-  Fixing it properly means reference-counting by `session_id`, which the exec-form
-  hooks can't read.
+  Fixing it properly means reference-counting by `session_id`, and there is no
+  `$CLAUDE_SESSION_ID` environment variable — it arrives only in the stdin JSON,
+  which exec-form hooks never see. Reading it would mean putting a shell back on
+  every `PostToolUse`.
+- **~67 MB of the memory is the PowerShell host.** Removing it means shipping a
+  compiled binary, which costs the no-build-step install this repo is built
+  around.
 
 ## License
 

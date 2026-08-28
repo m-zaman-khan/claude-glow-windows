@@ -15,7 +15,14 @@
 [CmdletBinding()]
 param(
     # Wire the hooks but do not add a Startup shortcut.
-    [switch] $NoAutoStart
+    [switch] $NoAutoStart,
+
+    # Also wire Claude Code running inside WSL. The overlay itself stays on the
+    # Windows side; only the hooks are installed in the distro.
+    [switch] $Wsl,
+
+    # Which distro to wire. Defaults to your WSL default distro.
+    [string] $WslDistro
 )
 
 $ErrorActionPreference = 'Stop'
@@ -45,6 +52,30 @@ $settings = Read-GlowSettings -Path $settingsPath
 $settings = Merge-GlowHook -Settings $settings -FlagPath $flagPath
 Write-GlowSettings -Settings $settings -Path $settingsPath
 Write-Host "Wired hooks into $settingsPath"
+
+# --- 1b. WSL ---------------------------------------------------------------
+if ($Wsl) {
+    $distro = if ($WslDistro) { $WslDistro } else { Get-WslDefaultDistro }
+    if (-not $distro) {
+        Write-Warning 'No WSL distro found; skipping WSL wiring.'
+    } else {
+        $target = Get-WslGlowTarget -Distro $distro -WindowsFlagPath $flagPath
+        if (-not $target) {
+            Write-Warning "Could not reach WSL distro '$distro'; skipping WSL wiring."
+        } else {
+            if (Test-Path -LiteralPath $target.SettingsPath) {
+                $wslBackup = "$($target.SettingsPath).claude-glow-backup-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
+                Copy-Item -LiteralPath $target.SettingsPath -Destination $wslBackup
+                Write-Host "Backed up WSL settings to $wslBackup"
+            }
+            $wslSettings = Read-GlowSettings -Path $target.SettingsPath
+            $wslSettings = Merge-GlowHook -Settings $wslSettings -FlagPath $target.FlagPath `
+                -Platform Wsl -TouchExe $target.TouchExe -RmExe $target.RmExe
+            Write-GlowSettings -Settings $wslSettings -Path $target.SettingsPath
+            Write-Host "Wired WSL hooks for '$($target.Distro)' -> $($target.FlagPath)"
+        }
+    }
+}
 
 # --- 2. Autostart ----------------------------------------------------------
 if ($NoAutoStart) {

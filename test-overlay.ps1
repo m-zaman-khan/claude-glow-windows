@@ -85,12 +85,49 @@ foreach ($f in $found) {
         ($f.Ex -band 0x20) -and ($f.Ex -band 0x80) -and ($f.Ex -band 0x08000000) -and ($f.Ex -band 0x8))
 }
 
+# Sample the real screen. UpdateLayeredWindow fails silently when the bitmap
+# is not premultiplied: the window exists, the geometry is right, and nothing
+# is drawn. Only reading pixels back off the desktop catches that.
+Add-Type -AssemblyName System.Drawing
+function Get-EdgeSample {
+    $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $w = [Math]::Min(400, $b.Width); $h = 24
+    $x = $b.X + [int](($b.Width - $w) / 2); $y = $b.Y
+    $bmp = New-Object System.Drawing.Bitmap $w, $h
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $g.CopyFromScreen($x, $y, 0, 0, (New-Object System.Drawing.Size($w, $h)))
+    $g.Dispose()
+    $sr = 0.0; $sg = 0.0; $sb = 0.0; $n = 0
+    for ($iy = 0; $iy -lt $h; $iy += 2) {
+        for ($ix = 0; $ix -lt $w; $ix += 4) {
+            $c = $bmp.GetPixel($ix, $iy); $sr += $c.R; $sg += $c.G; $sb += $c.B; $n++
+        }
+    }
+    $bmp.Dispose()
+    [pscustomobject] @{ R = $sr / $n; G = $sg / $n; B = $sb / $n; Warmth = ($sr - $sb) / $n }
+}
+
+$before = Get-EdgeSample
 New-Item -ItemType File -Path $flag -Force | Out-Null
 Start-Sleep -Seconds 2
-Assert 'survives glow on'  (-not $p.HasExited)
+$during = Get-EdgeSample
+Assert 'survives glow on' (-not $p.HasExited)
+
 Remove-Item $flag -Force -ErrorAction SilentlyContinue
 Start-Sleep -Seconds 2
+$after = Get-EdgeSample
 Assert 'survives glow off' (-not $p.HasExited)
+
+Write-Host ''
+Write-Host ('top-edge pixels   off: R{0,6:N1} G{1,6:N1} B{2,6:N1}  warmth {3,7:N1}' -f $before.R, $before.G, $before.B, $before.Warmth)
+Write-Host ('                   on: R{0,6:N1} G{1,6:N1} B{2,6:N1}  warmth {3,7:N1}' -f $during.R, $during.G, $during.B, $during.Warmth)
+Write-Host ('              cleared: R{0,6:N1} G{1,6:N1} B{2,6:N1}  warmth {3,7:N1}' -f $after.R, $after.G, $after.B, $after.Warmth)
+Write-Host ''
+
+# Warmth (red minus blue) rather than raw brightness, so the check does not
+# depend on what the wallpaper happens to be behind the band.
+Assert 'glow is actually visible on screen' (($during.Warmth - $before.Warmth) -gt 8)
+Assert 'glow leaves no residue when cleared' ([Math]::Abs($after.Warmth - $before.Warmth) -lt 6)
 
 Stop-Process -Id $p.Id -Force
 $stderr = if (Test-Path $err) { (Get-Content $err -Raw) } else { '' }

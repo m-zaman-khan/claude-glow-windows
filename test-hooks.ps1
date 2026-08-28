@@ -84,6 +84,29 @@ Assert 'prettier still there'       (@($clean.hooks.PostToolUse).Count -eq 1)
 Assert 'emptied events dropped'     (-not $clean.hooks.Contains('UserPromptSubmit'))
 Assert 'top-level keys survive'     ($clean['model'] -eq 'opus')
 
+Write-Host 'wsl wiring'
+$wslFlag = '/mnt/c/Users/test user/AppData/Local/claude-glow/glow'
+$w = Roundtrip (Merge-GlowHook -Settings ([ordered] @{}) -FlagPath $wslFlag `
+        -Platform Wsl -TouchExe '/bin/touch' -RmExe '/bin/rm')
+$wslOn  = @(@($w.hooks.Stop)[0]['hooks'])[0]
+$wslOff = @(@($w.hooks.SessionEnd)[0]['hooks'])[0]
+Assert 'glow-on uses touch'            ($wslOn['command'] -eq '/bin/touch')
+Assert 'glow-off uses rm -f'           ($wslOff['command'] -eq '/bin/rm' -and @($wslOff['args'])[0] -eq '-f')
+Assert 'path passed as an argv entry, so the space needs no quoting' (
+    @($wslOn['args'])[0] -eq $wslFlag)
+Assert 'recognised as ours'            ((Count-GlowHook $w) -eq $wiringCount)
+Assert 'uninstall strips wsl entries'  ((Count-GlowHook (Roundtrip (Remove-GlowHook -Settings $w))) -eq 0)
+
+Write-Host 'settings file encoding'
+$tmp = Join-Path $env:TEMP "claude-glow-bom-$PID.json"
+Write-GlowSettings -Settings (Merge-GlowHook -Settings ([ordered] @{ model = 'opus' }) -FlagPath $flag) -Path $tmp
+$bytes = [System.IO.File]::ReadAllBytes($tmp)
+# A leading BOM makes Node's JSON.parse throw, and this file is read by Node.
+Assert 'no UTF-8 BOM' (-not ($bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF))
+Assert 'round-trips as valid JSON' (
+    ((Get-Content -LiteralPath $tmp -Raw | ConvertFrom-Json).model) -eq 'opus')
+Remove-Item $tmp -Force -ErrorAction SilentlyContinue
+
 Write-Host 'uninstall from a file we never touched'
 $virgin = ConvertTo-GlowHashtable ('{"model":"opus"}' | ConvertFrom-Json)
 $after  = Remove-GlowHook -Settings $virgin

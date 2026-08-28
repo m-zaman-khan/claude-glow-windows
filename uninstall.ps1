@@ -49,6 +49,25 @@ if (Test-Path -LiteralPath $settingsPath) {
     Write-Host 'Unwired hooks.'
 }
 
+# --- WSL hooks -------------------------------------------------------------
+# Cleaned automatically whether or not -Wsl was used at install time, so an
+# uninstall never leaves hooks pointing at a flag file nothing writes.
+$distro = Get-WslDefaultDistro
+if ($distro) {
+    $target = Get-WslGlowTarget -Distro $distro -WindowsFlagPath (Join-Path $stateDir 'glow')
+    if ($target -and (Test-Path -LiteralPath $target.SettingsPath)) {
+        $wslSettings = Read-GlowSettings -Path $target.SettingsPath
+        $wslBefore   = ($wslSettings | ConvertTo-Json -Depth 32)
+        $wslSettings = Remove-GlowHook -Settings $wslSettings
+        if (($wslSettings | ConvertTo-Json -Depth 32) -ne $wslBefore) {
+            $wslBackup = "$($target.SettingsPath).claude-glow-backup-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
+            Copy-Item -LiteralPath $target.SettingsPath -Destination $wslBackup
+            Write-GlowSettings -Settings $wslSettings -Path $target.SettingsPath
+            Write-Host "Unwired WSL hooks for '$($target.Distro)' (backup: $wslBackup)"
+        }
+    }
+}
+
 # --- State -----------------------------------------------------------------
 if (Test-Path -LiteralPath $stateDir) {
     Remove-Item -LiteralPath $stateDir -Recurse -Force -ErrorAction SilentlyContinue
