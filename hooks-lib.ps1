@@ -145,6 +145,50 @@ exit 0
     return [pscustomobject] @{ Cmd = $cmdPath; Js = $jsPath; Sh = $shPath }
 }
 
+function Build-GlowExe {
+    <#
+      Compile Glow.cs with the csc.exe that ships with the .NET Framework, so
+      there is no build step for the developer and no binary for anyone to
+      download. Add-Type already depends on this compiler, so it is present
+      wherever the PowerShell overlay ran.
+
+      Returns the path to the exe, or $null if it could not be built - the
+      caller falls back to ClaudeGlow.ps1.
+    #>
+    param(
+        [Parameter(Mandatory)] [string] $SourcePath,
+        [Parameter(Mandatory)] [string] $OutputPath
+    )
+
+    if (-not (Test-Path -LiteralPath $SourcePath)) { return $null }
+
+    $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+    if (-not (Test-Path -LiteralPath $csc)) {
+        $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319\csc.exe'
+    }
+    if (-not (Test-Path -LiteralPath $csc)) { return $null }
+
+    # A running overlay holds a lock on its own exe, so build beside it and swap.
+    $tmp = "$OutputPath.new"
+    Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+    $out = & $csc /nologo /target:winexe /optimize+ /platform:anycpu `
+                  /out:"$tmp" /r:System.dll /r:System.Drawing.dll "$SourcePath" 2>&1
+    if (-not (Test-Path -LiteralPath $tmp)) {
+        Write-Verbose (($out | Out-String).Trim())
+        return $null
+    }
+
+    try {
+        Move-Item -LiteralPath $tmp -Destination $OutputPath -Force
+    } catch {
+        # Locked by a running copy that outlived our stop attempt. The existing
+        # exe is still a working build, so keep it rather than failing install.
+        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+        if (-not (Test-Path -LiteralPath $OutputPath)) { return $null }
+    }
+    return $OutputPath
+}
+
 function Test-GlowJsLauncher {
     <#
       Windows Script Host can be disabled by group policy, and it is on plenty of

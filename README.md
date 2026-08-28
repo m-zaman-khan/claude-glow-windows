@@ -48,19 +48,25 @@ actually needs you.
 
 ### Resource usage
 
-Measured on a two-monitor mixed-DPI setup (1920×1080 + 2256×1504), idle:
+Measured idle on a two-monitor mixed-DPI setup:
 
-| | |
-| --- | --- |
-| CPU | ~0.55% |
-| Working set | ~147 MB |
-| Private bytes | ~102 MB |
+| | Glow.exe | ClaudeGlow.ps1 (fallback) |
+| --- | --- | --- |
+| Working set | **30 MB** | 130 MB |
+| Private bytes | **20 MB** | 93 MB |
+| Idle CPU | **0.31%** | 0.5–0.8% |
+| Threads | **7** | 14 |
+| Binary | 20 KB | — |
 
-Roughly 67 MB of that is the Windows PowerShell host itself, which is the floor
-for anything written as a `.ps1`. The drawing layer deliberately does not use
-WPF: an earlier build did, and WPF's render stack plus per-window backbuffers
-cost an extra ~70 MB and about double the idle CPU, for four gradient rectangles
-that change twice a minute.
+Two decisions account for most of that. **No PowerShell host at runtime** — that
+alone is ~67 MB, the floor for anything shipped as a `.ps1`. And **four thin edge
+strips per monitor instead of one full-screen surface**: only a 42px band at each
+edge is ever non-transparent, so a full-screen overlay spends 12.9 MB of ARGB per
+2256×1504 panel to keep a transparent middle. Strips cost 1.2 MB — measured at
+3.4 MB against 27 MB across both monitors, **8× less**.
+
+Neither WPF nor WinForms is involved. An early build used WPF; a blank WPF window
+alone costs ~90 MB before it draws anything.
 
 ## Install
 
@@ -157,17 +163,23 @@ hooks that silently do nothing. It prints which one it chose. Either way, a
 missing or unreadable payload degrades to the project, then to a single shared
 slot, rather than to a screen that never lights up.
 
-**The overlay** (`ClaudeGlow.ps1`) runs resident and puts one borderless,
-topmost, click-through window on each monitor. Each surface — four gradient bands
-fading from the glow colour at the screen edge to fully transparent inward — is
-drawn once into a premultiplied ARGB bitmap and pushed with
-`UpdateLayeredWindow`. Fading in and out just re-blends that cached bitmap at a
-different constant alpha, so nothing repaints after startup. Band thickness is
-scaled by each monitor's own DPI, so it looks the same size on a 4K laptop panel
-as on a 1080p external.
+**The overlay** (`Glow.exe`, built from `Glow.cs`) runs resident and puts four
+borderless, topmost, click-through strips around each monitor — one per edge.
+Each is drawn once into a premultiplied ARGB bitmap and pushed with
+`UpdateLayeredWindow`; fading just re-blends that cached bitmap at a different
+constant alpha, so nothing repaints after startup. Band thickness is scaled by
+each monitor's own DPI, so it looks the same size on a 4K laptop panel as on a
+1080p external.
 
-A single 150ms timer watches the flag file, the foreground window, and the
-monitor layout.
+A single 150ms timer watches the session directory, the foreground window, and
+the monitor layout. It is plain Win32 — no WinForms, no WPF.
+
+`install.ps1` compiles `Glow.cs` with the `csc.exe` that ships with the .NET
+Framework (~260ms), so there is no build step for you and no binary for anyone to
+download — which also means no SmartScreen prompt and nothing to code-sign. That
+compiler already backs PowerShell's `Add-Type`, so it is present wherever the
+older PowerShell overlay ran. If the compile fails, install falls back to
+`ClaudeGlow.ps1` and says so.
 
 ### Which events fire the glow
 
@@ -195,11 +207,10 @@ somewhere else.
 
 ## Configuration
 
-Edit the `param()` block at the top of `ClaudeGlow.ps1`, or pass values on the
-command line:
+Pass values on the command line:
 
 ```powershell
-powershell -File ClaudeGlow.ps1 -Color '#2080FF' -Thickness 60 -Intensity 0.7
+& "$env:LOCALAPPDATA\claude-glow\Glow.exe" -Color "#2080FF" -Thickness 60 -Intensity 0.7
 ```
 
 | Parameter | Default | Meaning |
@@ -211,8 +222,9 @@ powershell -File ClaudeGlow.ps1 -Color '#2080FF' -Thickness 60 -Intensity 0.7
 | `-PollMs` | `150` | How often the flag file and foreground window are checked |
 | `-TerminalProcesses` | see below | Focusing any of these clears the glow |
 
-If you change the defaults, re-run `install.ps1` so the Startup shortcut is
-rebuilt — or edit the shortcut's arguments directly.
+To make a change stick, edit the Startup shortcut's arguments
+(`shell:startup` → *Claude Code Glow*), or change the defaults at the top of
+`Glow.cs` and re-run `install.ps1` to rebuild.
 
 ### Which apps count as "a terminal"
 
@@ -261,8 +273,9 @@ filename as a colon (which would silently become an NTFS alternate data stream);
 and that a missing payload or unset `CLAUDE_PROJECT_DIR` degrades to a shared
 slot rather than a dark screen.
 
-`test-overlay.ps1` starts the overlay, asserts that exactly one click-through
-window lands on each monitor at the correct *physical* pixel bounds, then reads
+`test-overlay.ps1` builds `Glow.cs` and tests the binary that actually ships. It
+asserts four click-through strips per monitor at the correct *physical* pixel
+bounds, reports the surface saving against a full-screen overlay, then reads
 pixels back off the desktop to confirm the glow is genuinely on screen and leaves
 no residue when cleared. That last check matters: `UpdateLayeredWindow` fails
 *silently* if the bitmap isn't premultiplied — the window exists, the geometry is
