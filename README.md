@@ -216,11 +216,25 @@ Notable exclusions: `Notification` filters out `idle_prompt` and `auth_success`,
 which are informational and would cause false glows. `SubagentStop` is not wired —
 subagent completion isn't something you need to react to.
 
-**Focusing an app clears nothing.** An earlier version cleared the glow when you
-focused a terminal, which is wrong the moment you run more than one session: four
+**Focusing an app never clears the glow — it only delays it.** An earlier version
+cleared on focus, which is wrong the moment you run more than one session: four
 Claude Code tabs in one editor are a single `Cursor.exe`, all titled `claude`, so
 the overlay cannot tell which one you are looking at. Focusing the editor to read
 tab #4 would wipe tab #1's request and you would never learn it had asked.
+
+Instead a session has to have been waiting a while before it is worth lighting
+the screen:
+
+| Frontmost window | Waits before glowing |
+| --- | --- |
+| Anything else — browser, chat, another desktop | `-GraceMs`, default **3s** |
+| A Claude host: terminal, VS Code, Cursor, JetBrains… | `-GraceFocusedMs`, default **90s** |
+
+So reading a reply in the editor stays quiet, because you answer inside 90
+seconds. Step away to a browser and it lights up in 3. And a tab you left
+unanswered still reaches you after 90 seconds even while the editor is focused —
+late, but never lost. That asymmetry is the whole point: a wrong guess about
+focus can only delay the signal, never drop it.
 
 So each session's glow clears only when that session is genuinely attended to —
 it gets a prompt, runs a tool, or ends. The glow means exactly "at least one
@@ -242,6 +256,9 @@ Pass values on the command line:
 | `-Thickness` | `42` | Band width in device-independent pixels (scales with monitor DPI) |
 | `-FadeMs` | `180` | Fade duration on and off |
 | `-PollMs` | `150` | How often the flag file and foreground window are checked |
+| `-GraceMs` | `3000` | Wait before glowing when another app is frontmost |
+| `-GraceFocusedMs` | `90000` | Wait before glowing when a Claude host window is frontmost |
+| `-Hosts` | terminals, VS Code, Cursor, JetBrains, Claude | Process names treated as Claude host windows |
 
 To make a change stick, edit the Startup shortcut's arguments
 (`shell:startup` → *Claude Code Glow*), or change the defaults at the top of
@@ -251,7 +268,8 @@ To make a change stick, edit the Startup shortcut's arguments
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File test-hooks.ps1     # settings.json merge/unmerge
-powershell -ExecutionPolicy Bypass -File test-overlay.ps1   # window geometry per monitor
+powershell -ExecutionPolicy Bypass -File test-overlay.ps1   # window geometry, real pixels
+powershell -ExecutionPolicy Bypass -File test-grace.ps1     # when the glow is allowed to appear
 ```
 
 `test-hooks.ps1` covers the only part of this repo that can damage an existing

@@ -70,6 +70,11 @@ static class Glow
     [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr h, IntPtr dc);
     [DllImport("user32.dll")] static extern bool UpdateLayeredWindow(IntPtr h, IntPtr dst, ref POINT pd, ref SIZE ps, IntPtr src, ref POINT psrc, int key, ref BLENDFUNCTION bf, int flags);
     [DllImport("user32.dll")] static extern IntPtr LoadCursor(IntPtr h, int c);
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(int access, bool inherit, uint pid);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr h, int flags, StringBuilder buf, ref int size);
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
     [DllImport("user32.dll")] static extern IntPtr SetTimer(IntPtr h, IntPtr id, uint ms, IntPtr proc);
     [DllImport("user32.dll")] static extern bool KillTimer(IntPtr h, IntPtr id);
@@ -102,6 +107,7 @@ static class Glow
     const uint TPM_RIGHTBUTTON = 0x0002;
     const uint NIM_ADD = 0, NIM_DELETE = 2;
     const uint NIF_MESSAGE = 0x01, NIF_ICON = 0x02, NIF_TIP = 0x04;
+    const int PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
     static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
     const uint SWP_NOSIZE = 0x0001, SWP_NOMOVE = 0x0002, SWP_NOACTIVATE = 0x0010;
     static readonly IntPtr ID_POLL = (IntPtr)1, ID_FADE = (IntPtr)2;
@@ -113,6 +119,23 @@ static class Glow
     static int _thickness   = 42;
     static int _fadeMs      = 180;
     static int _pollMs      = 150;
+    // A session must wait this long before it is worth lighting the screen.
+    // Short when you are in some other app, long when a Claude host window is
+    // frontmost - there you are already looking at Claude and a glowing border
+    // tells you nothing. Focus only ever delays the glow, never cancels it, so
+    // when the guess is wrong the signal arrives late rather than never - which
+    // matters, because four chat tabs are one process and it cannot tell which
+    // one you are reading.
+    static int _graceMs        = 3000;
+    static int _graceFocusedMs = 90000;
+    static readonly HashSet<string> _hosts =
+        new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+            "WindowsTerminal", "powershell", "pwsh", "cmd", "mintty", "alacritty",
+            "wezterm-gui", "kitty", "Hyper", "Tabby", "WarpTerminal",
+            "Code", "Code - Insiders", "Cursor", "windsurf", "Kiro",
+            "idea64", "pycharm64", "webstorm64", "phpstorm64", "rider64",
+            "goland64", "clion64", "rubymine64", "studio64", "Claude"
+        };
     // ------------------------------------------------------------- state
     static string _stateDir, _sessionDir, _flagPath, _logPath;
     static readonly List<Strip> _strips = new List<Strip>();
@@ -237,6 +260,13 @@ static class Glow
                     case "thickness": _thickness = int.Parse(v, CultureInfo.InvariantCulture); i++; break;
                     case "fadems":    _fadeMs = int.Parse(v, CultureInfo.InvariantCulture); i++; break;
                     case "pollms":    _pollMs = Math.Max(30, int.Parse(v, CultureInfo.InvariantCulture)); i++; break;
+                    case "gracems":        _graceMs = Math.Max(0, int.Parse(v, CultureInfo.InvariantCulture)); i++; break;
+                    case "gracefocusedms": _graceFocusedMs = Math.Max(0, int.Parse(v, CultureInfo.InvariantCulture)); i++; break;
+                    case "hosts":
+                        _hosts.Clear();
+                        foreach (string t in v.Split(',')) { string n = t.Trim(); if (n.Length > 0) _hosts.Add(n); }
+                        i++;
+                        break;
                 }
             } catch { }
         }
@@ -346,13 +376,37 @@ static class Glow
     }
 
     // --------------------------------------------------------------- glow
+    static bool IsHostFocused()
+    {
+        IntPtr fg = GetForegroundWindow();
+        if (fg == IntPtr.Zero) return false;
+        uint pid;
+        GetWindowThreadProcessId(fg, out pid);
+        if (pid == 0) return false;
+        IntPtr h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+        if (h == IntPtr.Zero) return false;
+        try {
+            StringBuilder sb = new StringBuilder(1024);
+            int len = sb.Capacity;
+            if (!QueryFullProcessImageName(h, 0, sb, ref len)) return false;
+            return _hosts.Contains(Path.GetFileNameWithoutExtension(sb.ToString()));
+        } finally { CloseHandle(h); }
+    }
+
     static bool GlowWanted()
     {
         if (_paused) return false;
+        // The manual flag is a deliberate test, so it lights up at once.
         try { if (File.Exists(_flagPath)) return true; } catch { }
+
+        int grace = IsHostFocused() ? _graceFocusedMs : _graceMs;
+        DateTime cutoff = DateTime.UtcNow.AddMilliseconds(-grace);
         try {
-            // Early-exit on the first entry; this runs several times a second.
-            foreach (string f in Directory.EnumerateFiles(_sessionDir)) return true;
+            foreach (string f in Directory.EnumerateFiles(_sessionDir)) {
+                // The launcher writes the file the moment the session starts
+                // waiting, so its timestamp is how long it has been waiting.
+                try { if (File.GetLastWriteTimeUtc(f) <= cutoff) return true; } catch { }
+            }
         } catch { }
         return false;
     }
