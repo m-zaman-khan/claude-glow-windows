@@ -1,0 +1,191 @@
+# claude-glow (Windows)
+
+An ambient screen-border glow that tells you when Claude Code is waiting on you.
+
+The edges of every monitor glow soft orange whenever Claude Code is blocked on your
+input — a finished turn, a permission prompt, an `AskUserQuestion`, or an MCP
+elicitation dialog. The glow clears the moment you unblock it, either by acting in
+the terminal or just by focusing a terminal window, so you can acknowledge the
+signal without losing your place. No toasts, no taskbar flashing, no context
+switch — just a peripheral-vision signal so you can work in another window and
+know the instant Claude needs you.
+
+A Windows port of [noahkirsch/Claude-Code-Glow](https://github.com/noahkirsch/Claude-Code-Glow),
+which does the same thing on macOS via Hammerspoon.
+
+## Requirements
+
+- Windows 10 1703+ or Windows 11
+- Windows PowerShell 5.1 (ships with Windows) or PowerShell 7
+- [Claude Code](https://code.claude.com/docs) on native Windows
+
+No Hammerspoon-equivalent to install, no .NET SDK, no build step, no `jq`. The
+overlay is a single PowerShell script driving WPF.
+
+**Not supported yet:** Claude Code running inside WSL. The hooks would fire in
+Linux and never reach the Windows overlay. See [Known limitations](#known-limitations).
+
+## Install
+
+```powershell
+git clone https://github.com/<you>/claude-glow-windows
+cd claude-glow-windows
+powershell -ExecutionPolicy Bypass -File install.ps1
+```
+
+Then restart Claude Code so it picks up the new hook wiring.
+
+The installer:
+
+1. Merges the hook wiring into `%USERPROFILE%\.claude\settings.json`
+   (a timestamped backup is written alongside first)
+2. Adds a shortcut to your Startup folder so the overlay returns after a reboot
+3. Starts the overlay now
+
+It is safe to re-run; existing entries are replaced rather than duplicated, and
+hooks belonging to anything else are left alone. Pass `-NoAutoStart` to skip the
+Startup shortcut.
+
+The overlay runs from wherever you cloned it, so `git pull` is enough to update
+and moving or deleting the clone will break the Startup shortcut.
+
+## Uninstall
+
+```powershell
+powershell -ExecutionPolicy Bypass -File uninstall.ps1
+```
+
+Stops the overlay, removes the Startup shortcut, strips the hook entries, and
+deletes the state directory. A backup of `settings.json` is written first.
+
+## How it works
+
+Two halves that only meet at a flag file:
+
+**The hooks** create `%LOCALAPPDATA%\claude-glow\glow` when Claude needs you and
+delete it when it doesn't. They use hook *exec form* (`command` + `args`), which
+spawns `cmd.exe` directly with no shell in front of it — about 10ms, versus
+~300ms to boot PowerShell on every single `PostToolUse`. They are also marked
+`async` so they never block Claude Code.
+
+**The overlay** (`ClaudeGlow.ps1`) runs resident and draws one borderless,
+topmost, click-through WPF window per monitor, each holding four gradient
+rectangles that fade from the glow colour at the screen edge to fully
+transparent inward. A single 150ms timer watches the flag file, the foreground
+window, and the monitor layout.
+
+### Which events fire the glow
+
+Claude Code has several hooks that *sound* like "the user needs to do something"
+but fire for unrelated reasons too. The wiring is narrowed to the events that
+actually require input:
+
+| Event | Glow | Why |
+| --- | --- | --- |
+| `Stop` | on | Claude finished its turn and is waiting for your next prompt |
+| `Notification` (`permission_prompt`, `elicitation_dialog`, `elicitation_url_dialog`) | on | Claude wants a tool permission, or an MCP server is asking you something |
+| `PreToolUse` (`AskUserQuestion`) | on | Claude is waiting on your selection |
+| `UserPromptSubmit` | off | You sent a prompt — Claude is working again |
+| `PostToolUse` | off | A tool finished; covers the "you approved a permission" case, since no hook fires at the approve-click moment |
+| `SessionEnd` | off | Session closed |
+| *focus moves to a terminal* | off | You came back — signal acknowledged, no typing required |
+
+Notable exclusions: `Notification` filters out `idle_prompt` and `auth_success`,
+which are informational and would cause false glows. `SubagentStop` is not wired —
+subagent completion isn't something you need to react to.
+
+Only a *transition* into a terminal clears the glow. If a terminal was already
+frontmost when Claude stopped, the glow stays up; you may well be looking
+somewhere else.
+
+## Configuration
+
+Edit the `param()` block at the top of `ClaudeGlow.ps1`, or pass values on the
+command line:
+
+```powershell
+powershell -File ClaudeGlow.ps1 -Color '#2080FF' -Thickness 60 -Intensity 0.7
+```
+
+| Parameter | Default | Meaning |
+| --- | --- | --- |
+| `-Color` | `#FF7300` | Any WPF colour string: `#RRGGBB` or a name like `DeepSkyBlue` |
+| `-Intensity` | `0.55` | Peak opacity of the band, 0.0–1.0 |
+| `-Thickness` | `42` | Band width in device-independent pixels (scales with monitor DPI) |
+| `-FadeMs` | `180` | Fade duration on and off |
+| `-PollMs` | `150` | How often the flag file and foreground window are checked |
+| `-TerminalProcesses` | see below | Focusing any of these clears the glow |
+
+If you change the defaults, re-run `install.ps1` so the Startup shortcut is
+rebuilt — or edit the shortcut's arguments directly.
+
+### Which apps count as "a terminal"
+
+```
+WindowsTerminal, OpenConsole, conhost, powershell, pwsh, cmd, mintty,
+alacritty, wezterm-gui, kitty, Hyper, Tabby, WarpTerminal,
+Code, Code - Insiders, Cursor, windsurf
+```
+
+Process names, without `.exe`. To find one, focus the app and run
+`Get-Process | Where-Object MainWindowTitle | Select-Object ProcessName, MainWindowTitle`.
+
+Matching is per-process, so for editors with integrated terminals (VS Code,
+Cursor) the glow clears whenever the app comes to the front, whether or not the
+terminal pane specifically has focus. Drop those names if that's too aggressive.
+
+## Tests
+
+```powershell
+powershell -ExecutionPolicy Bypass -File test-hooks.ps1     # settings.json merge/unmerge
+powershell -ExecutionPolicy Bypass -File test-overlay.ps1   # window geometry per monitor
+```
+
+`test-hooks.ps1` covers the only part of this repo that can damage an existing
+config: it checks that merging is idempotent, that unrelated hooks survive both
+install and uninstall, and that uninstall leaves no empty scaffolding behind.
+
+`test-overlay.ps1` starts the overlay and asserts that exactly one click-through
+window lands on each monitor at the correct *physical* pixel bounds. Stop
+claude-glow before running it.
+
+## Troubleshooting
+
+**Glow never appears.** Check the overlay is running:
+`Get-Process -Id (Get-Content "$env:LOCALAPPDATA\claude-glow\pid")`. If it is,
+test the overlay in isolation with
+`New-Item -ItemType File -Force "$env:LOCALAPPDATA\claude-glow\glow"` — if the
+glow appears, the problem is on the Claude Code side, so check that
+`%USERPROFILE%\.claude\settings.json` contains the hook entries and that you
+restarted Claude Code.
+
+**Glow appears but doesn't clear.** Likely a denied permission, since no hook
+fires on denial. It clears on the next tool call, the next turn, or as soon as
+you focus a terminal.
+
+**Glow doesn't clear when I focus my terminal.** Your terminal isn't in
+`-TerminalProcesses`. Add its process name.
+
+**Overlay is in the wrong place on a multi-monitor setup.** Run
+`test-overlay.ps1` and open an issue with the output — it prints the monitor
+layout and the window rects side by side.
+
+**Nothing runs at all.** Execution policy. Every command here passes
+`-ExecutionPolicy Bypass`, and so does the Startup shortcut.
+
+## Known limitations
+
+- **WSL is not supported.** Hooks fired inside WSL can't reach the Windows
+  overlay. Writing the flag to `/mnt/c/Users/<you>/AppData/Local/claude-glow/glow`
+  would work; it just isn't wired up.
+- **Exclusive-fullscreen apps cover the overlay.** Games and some video players
+  bypass the compositor entirely. Borderless-fullscreen is fine. The macOS
+  version has the same limitation.
+- **The glow is global, not per-session.** Two Claude Code sessions share one
+  flag file, so a prompt submitted in one clears a glow raised by the other.
+  Fixing it properly means reference-counting by `session_id`, which the exec-form
+  hooks can't read.
+
+## License
+
+MIT

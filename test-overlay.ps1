@@ -1,0 +1,102 @@
+<#
+  Smoke-check for the overlay: starts it, confirms exactly one click-through
+  window lands on each monitor at the right physical pixels, toggles the flag,
+  then shuts it down.
+
+      powershell -ExecutionPolicy Bypass -File test-overlay.ps1
+
+  Stop claude-glow first if it is already running, or the single-instance mutex
+  will turn the copy this test starts straight back off.
+#>
+#Requires -Version 5.1
+$ErrorActionPreference = 'Stop'
+
+Add-Type -Namespace V -Name W -MemberDefinition @'
+    public delegate bool EnumProc(System.IntPtr h, System.IntPtr p);
+    [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, System.IntPtr p);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr h, out uint pid);
+    [DllImport("user32.dll")] public static extern int  GetWindowLong(System.IntPtr h, int i);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(System.IntPtr h, out RECT r);
+    [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(System.IntPtr v);
+    public struct RECT { public int L, T, R, B; }
+'@
+
+# Measure from a per-monitor-v2 process or every rect below comes back
+# DPI-virtualised and the comparison is meaningless.
+[V.W]::SetProcessDpiAwarenessContext([IntPtr]-4) | Out-Null
+Add-Type -AssemblyName System.Windows.Forms
+
+$overlay = Join-Path $PSScriptRoot 'ClaudeGlow.ps1'
+$flag    = Join-Path $env:LOCALAPPDATA 'claude-glow\glow'
+$err     = Join-Path $env:TEMP 'claude-glow-test-stderr.txt'
+$out     = Join-Path $env:TEMP 'claude-glow-test-stdout.txt'
+$fails   = 0
+function Assert { param([string]$N, [bool]$C)
+    if ($C) { Write-Host "  ok   $N" } else { Write-Host "  FAIL $N" -ForegroundColor Red; $script:fails++ } }
+
+Remove-Item $flag, $err, $out -Force -ErrorAction SilentlyContinue
+
+$p = Start-Process powershell.exe -PassThru -WindowStyle Hidden -RedirectStandardError $err -RedirectStandardOutput $out `
+    -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File', "`"$overlay`"")
+Start-Sleep -Seconds 5
+
+if ($p.HasExited) {
+    Write-Host "EXITED EARLY" -ForegroundColor Red
+    Get-Content $err, $out -Raw -ErrorAction SilentlyContinue
+    exit 1
+}
+Assert 'overlay alive after 5s' $true
+
+# Collect the overlay's real (non-message-only, sized) top-level windows.
+$found = New-Object System.Collections.ArrayList
+$cb = [V.W+EnumProc] {
+    param($h, $lp)
+    $wpid = 0
+    [V.W]::GetWindowThreadProcessId($h, [ref]$wpid) | Out-Null
+    if ($wpid -eq $p.Id) {
+        $ex = [V.W]::GetWindowLong($h, -20)
+        if (($ex -band 0x20) -and ($ex -band 0x80000)) {      # TRANSPARENT + LAYERED = ours
+            $r = New-Object V.W+RECT
+            [V.W]::GetWindowRect($h, [ref]$r) | Out-Null
+            [void]$found.Add([pscustomobject]@{
+                Ex = ('0x{0:X8}' -f $ex); X = $r.L; Y = $r.T; W = ($r.R - $r.L); H = ($r.B - $r.T) })
+        }
+    }
+    return $true
+}
+[V.W]::EnumWindows($cb, [IntPtr]::Zero) | Out-Null
+
+$screens = @([System.Windows.Forms.Screen]::AllScreens)
+Write-Host ''
+Write-Host 'monitors (physical px):'
+$screens | ForEach-Object { Write-Host ("  {0,-22} {1},{2} {3}x{4}" -f $_.DeviceName, $_.Bounds.X, $_.Bounds.Y, $_.Bounds.Width, $_.Bounds.Height) }
+Write-Host 'overlay windows:'
+$found | ForEach-Object { Write-Host ("  {0}   {1},{2} {3}x{4}" -f $_.Ex, $_.X, $_.Y, $_.W, $_.H) }
+Write-Host ''
+
+Assert "one overlay window per monitor ($($screens.Count))" ($found.Count -eq $screens.Count)
+foreach ($s in $screens) {
+    $hit = $found | Where-Object { $_.X -eq $s.Bounds.X -and $_.Y -eq $s.Bounds.Y -and
+                                   $_.W -eq $s.Bounds.Width -and $_.H -eq $s.Bounds.Height }
+    Assert "covers $($s.DeviceName) exactly" (@($hit).Count -eq 1)
+}
+foreach ($f in $found) {
+    Assert "$($f.Ex): click-through + toolwindow + noactivate + topmost" (
+        ($f.Ex -band 0x20) -and ($f.Ex -band 0x80) -and ($f.Ex -band 0x08000000) -and ($f.Ex -band 0x8))
+}
+
+New-Item -ItemType File -Path $flag -Force | Out-Null
+Start-Sleep -Seconds 2
+Assert 'survives glow on'  (-not $p.HasExited)
+Remove-Item $flag -Force -ErrorAction SilentlyContinue
+Start-Sleep -Seconds 2
+Assert 'survives glow off' (-not $p.HasExited)
+
+Stop-Process -Id $p.Id -Force
+$stderr = if (Test-Path $err) { (Get-Content $err -Raw) } else { '' }
+Assert 'no stderr output' ([string]::IsNullOrWhiteSpace($stderr))
+if (-not [string]::IsNullOrWhiteSpace($stderr)) { Write-Host $stderr }
+
+Write-Host ''
+if ($fails -eq 0) { Write-Host 'overlay checks passed' -ForegroundColor Green; exit 0 }
+Write-Host "$fails failed" -ForegroundColor Red; exit 1

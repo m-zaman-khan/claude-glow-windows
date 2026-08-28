@@ -1,0 +1,58 @@
+<#
+.SYNOPSIS
+  Remove claude-glow: stop the overlay, drop the Startup shortcut, unwire the hooks.
+
+.DESCRIPTION
+  A timestamped backup of settings.json is written before the hooks are removed.
+  Other hooks in the file are left untouched.
+#>
+#Requires -Version 5.1
+[CmdletBinding()]
+param()
+
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $MyInvocation.MyCommand.Path
+. (Join-Path $root 'hooks-lib.ps1')
+
+$stateDir     = Join-Path $env:LOCALAPPDATA 'claude-glow'
+$pidPath      = Join-Path $stateDir 'pid'
+$settingsPath = Join-Path $env:USERPROFILE '.claude\settings.json'
+$shortcutPath = Join-Path ([Environment]::GetFolderPath('Startup')) 'Claude Code Glow.lnk'
+
+# --- Stop the overlay ------------------------------------------------------
+# Kill by recorded PID rather than by process name; the overlay is a plain
+# powershell.exe and killing those by name would take the user's shells with it.
+if (Test-Path -LiteralPath $pidPath) {
+    $overlayPid = (Get-Content -LiteralPath $pidPath -Raw).Trim()
+    $proc = Get-Process -Id $overlayPid -ErrorAction SilentlyContinue
+    if ($proc) {
+        Stop-Process -Id $overlayPid -Force -ErrorAction SilentlyContinue
+        Write-Host "Stopped overlay (pid $overlayPid)."
+    }
+}
+
+# --- Startup shortcut ------------------------------------------------------
+if (Test-Path -LiteralPath $shortcutPath) {
+    Remove-Item -LiteralPath $shortcutPath -Force
+    Write-Host 'Removed Startup shortcut.'
+}
+
+# --- Hooks -----------------------------------------------------------------
+if (Test-Path -LiteralPath $settingsPath) {
+    $backup = "$settingsPath.claude-glow-backup-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
+    Copy-Item -LiteralPath $settingsPath -Destination $backup
+    Write-Host "Backed up settings to $backup"
+
+    $settings = Read-GlowSettings -Path $settingsPath
+    $settings = Remove-GlowHook -Settings $settings
+    Write-GlowSettings -Settings $settings -Path $settingsPath
+    Write-Host 'Unwired hooks.'
+}
+
+# --- State -----------------------------------------------------------------
+if (Test-Path -LiteralPath $stateDir) {
+    Remove-Item -LiteralPath $stateDir -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+Write-Host ''
+Write-Host 'claude-glow removed. Restart Claude Code to drop the hooks.'
