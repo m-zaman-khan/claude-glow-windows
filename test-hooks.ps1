@@ -138,7 +138,7 @@ Assert 'no-op' ($after['model'] -eq 'opus' -and -not $after.Contains('hooks'))
 # ---------------------------------------------------------------------------
 # The launcher is what actually fixes the multi-session bug, so drive the real
 # generated script rather than trusting that it says the right things.
-Write-Host 'launcher scripts'
+Write-Host 'launcher scripts (CLAUDE_PROJECT_DIR fallback path)'
 $stateDir = Join-Path $env:TEMP "claude-glow-launcher-$PID"
 Remove-Item $stateDir -Recurse -Force -ErrorAction SilentlyContinue
 $L = Write-GlowLauncher -StateDir $stateDir
@@ -147,11 +147,17 @@ $sessions = Join-Path $stateDir 'sessions'
 function Invoke-Launcher {
     param([string] $Project, [string] $Action)
     $prev = $env:CLAUDE_PROJECT_DIR
+    # This test process inherits CLAUDE_CODE_SESSION_ID from the Claude Code
+    # session running it. Leaving it set would key every call on that one id and
+    # quietly test nothing, so clear it to exercise the project fallback.
+    $prevSid = $env:CLAUDE_CODE_SESSION_ID
+    Remove-Item Env:\CLAUDE_CODE_SESSION_ID -ErrorAction SilentlyContinue
     $env:CLAUDE_PROJECT_DIR = $Project
     try { & cmd.exe /c $L.Cmd $Action 2>&1 | Out-Null }
     finally {
         if ($null -eq $prev) { Remove-Item Env:\CLAUDE_PROJECT_DIR -ErrorAction SilentlyContinue }
         else { $env:CLAUDE_PROJECT_DIR = $prev }
+        if ($prevSid) { $env:CLAUDE_CODE_SESSION_ID = $prevSid }
     }
 }
 function Get-SessionCount { @(Get-ChildItem -LiteralPath $sessions -File -ErrorAction SilentlyContinue).Count }
@@ -197,57 +203,47 @@ Assert 'still works with no CLAUDE_PROJECT_DIR' ((Get-SessionCount) -eq 1)
 Assert 'and clears again' ((Get-SessionCount) -eq 0)
 if ($saved) { $env:CLAUDE_PROJECT_DIR = $saved }
 
-# --- glow.js: per session, not per project ---------------------------------
-Write-Host 'glow.js (session-precise launcher)'
-if (-not (Test-GlowJsLauncher -JsPath $L.Js)) {
-    Write-Host '  skip Windows Script Host unavailable on this machine' -ForegroundColor Yellow
-} else {
-    function Invoke-Js {
-        param([string] $SessionId, [string] $Action, [string] $Project = 'C:\same\repo')
-        $prev = $env:CLAUDE_PROJECT_DIR
-        $env:CLAUDE_PROJECT_DIR = $Project
-        try {
-            $psi = New-Object System.Diagnostics.ProcessStartInfo
-            $psi.FileName              = 'cscript.exe'
-            $psi.Arguments             = "//nologo //B //E:JScript `"$($L.Js)`" $Action"
-            $psi.RedirectStandardInput = $true
-            $psi.UseShellExecute       = $false
-            $psi.CreateNoWindow        = $true
-            $p = [System.Diagnostics.Process]::Start($psi)
-            if ($SessionId) { $p.StandardInput.Write('{"session_id":"' + $SessionId + '","hook_event_name":"Stop"}') }
-            $p.StandardInput.Close()
-            $p.WaitForExit(10000) | Out-Null
-        } finally {
-            if ($null -eq $prev) { Remove-Item Env:\CLAUDE_PROJECT_DIR -ErrorAction SilentlyContinue }
-            else { $env:CLAUDE_PROJECT_DIR = $prev }
-        }
+# --- session precision: two sessions in ONE project -------------------------
+Write-Host 'glow.cmd keyed on CLAUDE_CODE_SESSION_ID'
+function Invoke-Session {
+    param([string] $SessionId, [string] $Action, [string] $Project = 'C:\same\repo')
+    $ps = $env:CLAUDE_CODE_SESSION_ID; $pp = $env:CLAUDE_PROJECT_DIR
+    if ($SessionId) { $env:CLAUDE_CODE_SESSION_ID = $SessionId }
+    else { Remove-Item Env:\CLAUDE_CODE_SESSION_ID -ErrorAction SilentlyContinue }
+    $env:CLAUDE_PROJECT_DIR = $Project
+    try { & cmd.exe /c $L.Cmd $Action 2>&1 | Out-Null }
+    finally {
+        if ($null -eq $ps) { Remove-Item Env:\CLAUDE_CODE_SESSION_ID -ErrorAction SilentlyContinue } else { $env:CLAUDE_CODE_SESSION_ID = $ps }
+        if ($null -eq $pp) { Remove-Item Env:\CLAUDE_PROJECT_DIR     -ErrorAction SilentlyContinue } else { $env:CLAUDE_PROJECT_DIR = $pp }
     }
-
-    Get-ChildItem -LiteralPath $sessions -File -EA SilentlyContinue | Remove-Item -Force
-
-    # Both sessions are in the SAME project. glow.cmd would give them one slot.
-    Invoke-Js 'sess-aaa' 'on'
-    Invoke-Js 'sess-bbb' 'on'
-    Assert 'two sessions in one project get two slots' ((Get-SessionCount) -eq 2)
-    Assert 'keyed on session_id, not the project' (
-        @(Get-ChildItem -LiteralPath $sessions -File).Name -contains 'sess-aaa')
-
-    Invoke-Js 'sess-bbb' 'off'
-    Assert 'one session going off leaves its sibling waiting' ((Get-SessionCount) -eq 1)
-    Assert 'and the survivor is the right session' (
-        @(Get-ChildItem -LiteralPath $sessions -File)[0].Name -eq 'sess-aaa')
-
-    Invoke-Js 'sess-aaa' 'off'
-    Assert 'last session going off clears everything' ((Get-SessionCount) -eq 0)
-
-    # No stdin payload at all must fall back to the project, not go dark.
-    Invoke-Js $null 'on'
-    Assert 'falls back to the project with no payload' ((Get-SessionCount) -eq 1)
-    Assert 'fallback name is sanitised' (
-        @(Get-ChildItem -LiteralPath $sessions -File)[0].Name -notmatch '[:\\]')
-    Invoke-Js $null 'off'
-    Assert 'fallback clears too' ((Get-SessionCount) -eq 0)
 }
+
+Get-ChildItem -LiteralPath $sessions -File -EA SilentlyContinue | Remove-Item -Force
+
+# Same project for both: glow.cmd would once have given them a single slot.
+Invoke-Session 'sess-aaa' 'on'
+Invoke-Session 'sess-bbb' 'on'
+Assert 'two sessions in one project get two slots' ((Get-SessionCount) -eq 2)
+Assert 'keyed on the session id, not the project'  (
+    @(Get-ChildItem -LiteralPath $sessions -File).Name -contains 'sess-aaa')
+
+Invoke-Session 'sess-bbb' 'off'
+Assert 'one session going off leaves its sibling waiting' ((Get-SessionCount) -eq 1)
+Assert 'and the survivor is the right session' (
+    @(Get-ChildItem -LiteralPath $sessions -File)[0].Name -eq 'sess-aaa')
+
+Invoke-Session 'sess-aaa' 'off'
+Assert 'last session going off clears everything' ((Get-SessionCount) -eq 0)
+
+# If the (undocumented) variable ever disappears, this must degrade to
+# per-project rather than to a screen that never lights up.
+Invoke-Session $null 'on' 'C:\some\project'
+Assert 'no session id degrades to the project' ((Get-SessionCount) -eq 1)
+Assert 'and that name is sanitised' (
+    (@(Get-ChildItem -LiteralPath $sessions -File)[0].Name -notmatch ':') -and
+    (@(Get-ChildItem -LiteralPath $sessions -File)[0].Name -notlike '*\*'))
+Invoke-Session $null 'off' 'C:\some\project'
+Assert 'degraded path clears too' ((Get-SessionCount) -eq 0)
 
 $shBytes = [System.IO.File]::ReadAllBytes($L.Sh)
 # /bin/sh rejects a shebang line ending in CR, and this file is written from Windows.

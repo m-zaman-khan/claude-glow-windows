@@ -75,18 +75,8 @@ Write-Host "Overlay:  Glow.exe (~30 MB) - compiled to $runTarget"
 # The hooks call these rather than writing the flag inline, so each session gets
 # its own file and no session can clear another's glow.
 $launcher = Write-GlowLauncher -StateDir $stateDir
-
-# glow.js keys on session_id, which is exact. It needs Windows Script Host,
-# which group policy disables on plenty of managed machines - so prove it works
-# here rather than wiring hooks that silently do nothing.
-if (Test-GlowJsLauncher -JsPath $launcher.Js) {
-    $winLauncher = $launcher.Js
-    Write-Host 'Launcher: glow.js (per session)'
-} else {
-    $winLauncher = $launcher.Cmd
-    Write-Host 'Launcher: glow.cmd (per project) - Windows Script Host unavailable.'
-    Write-Host '          Two sessions in the same folder will share one slot.'
-}
+$winLauncher = $launcher.Cmd
+Write-Host 'Launcher: glow.cmd (per session, ~20ms)'
 
 # --- 1. Hooks --------------------------------------------------------------
 if (Test-Path -LiteralPath $settingsPath) {

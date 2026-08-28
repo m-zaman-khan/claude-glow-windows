@@ -147,22 +147,22 @@ directory is non-empty. That refcount is the whole point: with a single shared
 flag, any session finishing a tool call would delete a glow another session had
 raised, and you would miss the signal entirely.
 
-Sessions are keyed on `session_id`, which arrives only in the hook's stdin
-payload. `cmd` cannot parse stdin, so `glow.js` runs under `cscript` — about
-48ms, against ~160ms to boot PowerShell for the same job:
+Sessions are keyed on `CLAUDE_CODE_SESSION_ID`, which Claude Code exports into
+every hook process. That is what lets `cmd` do the whole job — no stdin parser,
+no shell, no Windows Script Host:
 
-| Launcher | Keyed on | Cost | Used when |
-| --- | --- | --- | --- |
-| `glow.js` | `session_id` (stdin) | ~48ms | default |
-| `glow.cmd` | `CLAUDE_PROJECT_DIR` (env) | ~20ms | Windows Script Host disabled |
-| `glow.sh` | `session_id` (stdin, via `sed`) | — | WSL |
+| Launcher | Keyed on | Cost |
+| --- | --- | --- |
+| `glow.cmd` | `CLAUDE_CODE_SESSION_ID` | **~22ms** |
+| `glow.sh` (WSL) | same, `session_id` from stdin as a middle fallback | — |
 
-`install.ps1` runs `glow.js` once and checks it produced the file it should
-have, because group policy disables Windows Script Host on plenty of managed
-machines — better to fall back to the coarser per-project launcher than to wire
-hooks that silently do nothing. It prints which one it chose. Either way, a
-missing or unreadable payload degrades to the project, then to a single shared
-slot, rather than to a screen that never lights up.
+The same job costs ~48ms through `cscript` reading the stdin payload, and
+~160ms booting PowerShell — both measured. `CLAUDE_CODE_SESSION_ID` is
+undocumented, so if it ever disappears the key degrades to `CLAUDE_PROJECT_DIR`
+and then to a single shared slot: coarser, never dark.
+
+`glow.cmd` deliberately never reads stdin. Verified against a live hook carrying
+a 40 KB payload — it neither stalls Claude Code nor leaves a process behind.
 
 **The overlay** (`Glow.exe`, built from `Glow.cs`) runs resident and puts four
 borderless, topmost, click-through strips around each monitor — one per edge.
@@ -276,8 +276,8 @@ It then drives the real generated launchers rather than trusting they say the
 right things: that two sessions in the *same* project get separate slots and one
 going quiet leaves its sibling waiting; that a path never survives into a
 filename as a colon (which would silently become an NTFS alternate data stream);
-and that a missing payload or unset `CLAUDE_PROJECT_DIR` degrades to a shared
-slot rather than a dark screen.
+that `CLAUDE_CONFIG_DIR` is honoured; and that both fallback rungs — no session
+id, then no project dir — still light the screen rather than leaving it dark.
 
 `test-overlay.ps1` builds `Glow.cs` and tests the binary that actually ships. It
 asserts four click-through strips per monitor at the correct *physical* pixel
@@ -345,9 +345,10 @@ layout and the window rects side by side.
 - **Exclusive-fullscreen apps cover the overlay.** Games and some video players
   bypass the compositor entirely. Borderless-fullscreen is fine. The macOS
   version has the same limitation.
-- **With Windows Script Host disabled, tracking drops to per-project.** Two
-  sessions in the same folder then share one slot. `install.ps1` detects this
-  and says so; sessions in different folders stay independent either way.
+- **Sessions are keyed on an undocumented environment variable.** If
+  `CLAUDE_CODE_SESSION_ID` ever goes away, tracking silently drops to
+  per-project: two sessions in the same folder would then share a slot. The glow
+  still works; it just gets coarser.
 - **A session killed outright leaves its file behind**, since no `SessionEnd`
   hook runs. The glow stays up until you focus a terminal, which clears every
   waiting session at once.
