@@ -129,6 +129,35 @@ Write-Host ''
 Assert 'glow is actually visible on screen' (($during.Warmth - $before.Warmth) -gt 8)
 Assert 'glow leaves no residue when cleared' ([Math]::Abs($after.Warmth - $before.Warmth) -lt 6)
 
+# Two concurrent sessions. The bug this guards: one session finishing a tool
+# call used to delete the single shared flag and drop the other session's
+# request for attention on the floor.
+$sessions = Join-Path $env:LOCALAPPDATA 'claude-glow\sessions'
+New-Item -ItemType Directory -Path $sessions -Force | Out-Null
+Get-ChildItem -LiteralPath $sessions -File -EA SilentlyContinue | Remove-Item -Force -EA SilentlyContinue
+
+New-Item -ItemType File -Path (Join-Path $sessions 'C_code_project-alpha') -Force | Out-Null
+New-Item -ItemType File -Path (Join-Path $sessions 'D_work_beta') -Force | Out-Null
+Start-Sleep -Seconds 2
+$twoWaiting = Get-EdgeSample
+
+Remove-Item (Join-Path $sessions 'D_work_beta') -Force
+Start-Sleep -Seconds 2
+$oneWaiting = Get-EdgeSample
+
+Remove-Item (Join-Path $sessions 'C_code_project-alpha') -Force
+Start-Sleep -Seconds 2
+$noneWaiting = Get-EdgeSample
+
+Write-Host ('two sessions waiting  warmth {0,7:N1}' -f $twoWaiting.Warmth)
+Write-Host ('one clears, one waits warmth {0,7:N1}   <- used to go dark here' -f $oneWaiting.Warmth)
+Write-Host ('both cleared          warmth {0,7:N1}' -f $noneWaiting.Warmth)
+Write-Host ''
+
+Assert 'glows while two sessions wait'            (($twoWaiting.Warmth - $before.Warmth) -gt 8)
+Assert 'STAYS lit when only one of them clears'   (($oneWaiting.Warmth - $before.Warmth) -gt 8)
+Assert 'goes dark once the last one clears'       ([Math]::Abs($noneWaiting.Warmth - $before.Warmth) -lt 6)
+
 Stop-Process -Id $p.Id -Force
 $stderr = if (Test-Path $err) { (Get-Content $err -Raw) } else { '' }
 Assert 'no stderr output' ([string]::IsNullOrWhiteSpace($stderr))

@@ -107,11 +107,19 @@ deletes the state directory. A backup of `settings.json` is written first.
 
 Two halves that only meet at a flag file:
 
-**The hooks** create `%LOCALAPPDATA%\claude-glow\glow` when Claude needs you and
-delete it when it doesn't. They use hook *exec form* (`command` + `args`), which
-spawns `cmd.exe` directly with no shell in front of it — about 10ms, versus
-~300ms to boot PowerShell on every single `PostToolUse`. They are also marked
-`async` so they never block Claude Code.
+**The hooks** run a small generated launcher, `%LOCALAPPDATA%\claude-glow\glow.cmd`,
+with `on` or `off`. They use hook *exec form* (`command` + `args`), which spawns
+`cmd.exe` directly with no shell in front of it — about 10ms, versus ~300ms to
+boot PowerShell on every single `PostToolUse` — and are marked `async` so they
+never block Claude Code.
+
+The launcher touches or deletes **one file per project** under
+`%LOCALAPPDATA%\claude-glow\sessions\`, keyed on `CLAUDE_PROJECT_DIR`. That
+matters: with a single shared flag, any session finishing a tool call would
+delete a glow another session had raised, and you'd miss the signal entirely.
+Sanitising a path into a filename takes three substitutions and delayed
+expansion, which is unreadable crammed into a JSON string — hence a generated
+script rather than an inline command.
 
 **The overlay** (`ClaudeGlow.ps1`) runs resident and puts one borderless,
 topmost, click-through window on each monitor. Each surface — four gradient bands
@@ -201,7 +209,11 @@ powershell -ExecutionPolicy Bypass -File test-overlay.ps1   # window geometry pe
 
 `test-hooks.ps1` covers the only part of this repo that can damage an existing
 config: it checks that merging is idempotent, that unrelated hooks survive both
-install and uninstall, and that uninstall leaves no empty scaffolding behind.
+install and uninstall, and that uninstall leaves no empty scaffolding behind. It
+then drives the real generated `glow.cmd` to prove one project going quiet leaves
+another still waiting, that a path never survives into a filename as a colon
+(which would silently become an NTFS alternate data stream), and that an unset
+`CLAUDE_PROJECT_DIR` degrades to a shared slot rather than a dark screen.
 
 `test-overlay.ps1` starts the overlay, asserts that exactly one click-through
 window lands on each monitor at the correct *physical* pixel bounds, then reads
@@ -228,10 +240,14 @@ Get-Content "$env:LOCALAPPDATA\claude-glow\claude-glow.log" -Tail 40
 2026-08-28 19:08:04  start   pid 97468  color #FF7300  intensity 0.55  thickness 42  poll 150ms
 2026-08-28 19:08:04          terminals: WindowsTerminal, powershell, pwsh, cmd, ...
 2026-08-28 19:08:05  screens 2 window(s) for -173,1080,2256,1504;0,0,1920,1080
-2026-08-28 19:08:09  glow    ON
+2026-08-28 19:08:09  glow    ON   waiting: C_code_project-alpha, D_work_beta
 2026-08-28 19:08:11  clear   focus moved to a terminal
 2026-08-28 19:08:11  glow    off
 ```
+
+`waiting:` names the projects holding the glow up — useful when it won't clear
+and you want to know which session is still asking for you. The files are in
+`%LOCALAPPDATA%\claude-glow\sessions\`; deleting them clears the glow by hand.
 
 Startup config, the monitor layout it detected, and every glow transition. Repeated
 errors are collapsed to one line with a count, and the log is truncated at 1 MB on
@@ -264,12 +280,15 @@ layout and the window rects side by side.
 - **Exclusive-fullscreen apps cover the overlay.** Games and some video players
   bypass the compositor entirely. Borderless-fullscreen is fine. The macOS
   version has the same limitation.
-- **The glow is global, not per-session.** Two Claude Code sessions share one
-  flag file, so a prompt submitted in one clears a glow raised by the other.
-  Fixing it properly means reference-counting by `session_id`, and there is no
-  `$CLAUDE_SESSION_ID` environment variable — it arrives only in the stdin JSON,
-  which exec-form hooks never see. Reading it would mean putting a shell back on
-  every `PostToolUse`.
+- **Two sessions in the *same* project still share a slot.** Sessions are
+  tracked per project directory, which is all a hook can know cheaply: there is
+  no `$CLAUDE_SESSION_ID` environment variable, and `session_id` arrives only in
+  the stdin JSON that exec-form hooks never see. Reading it would put a shell
+  back on every `PostToolUse`. Concurrent sessions in *different* projects — the
+  normal case — are tracked correctly and independently.
+- **A session killed outright leaves its file behind**, since no `SessionEnd`
+  hook runs. The glow stays up until you focus a terminal, which clears every
+  waiting session at once.
 - **~67 MB of the memory is the PowerShell host.** Removing it means shipping a
   compiled binary, which costs the no-build-step install this repo is built
   around.

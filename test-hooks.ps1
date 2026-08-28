@@ -1,6 +1,8 @@
 <#
   Self-check for the settings.json surgery, which is the only part of this repo
-  that can quietly eat someone else's config.
+  that can quietly eat someone else's config, and for the generated launcher
+  scripts, which are what keep two concurrent sessions from clearing each
+  other's glow.
 
       powershell -ExecutionPolicy Bypass -File test-hooks.ps1
 #>
@@ -8,7 +10,7 @@
 $ErrorActionPreference = 'Stop'
 . (Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) 'hooks-lib.ps1')
 
-$flag = 'C:\Users\test\AppData\Local\claude-glow\glow'
+$launcher = 'C:\Users\test user\AppData\Local\claude-glow\glow.cmd'
 $fails = 0
 
 function Assert {
@@ -41,17 +43,19 @@ function Count-GlowHook {
     return $n
 }
 
-$wiringCount = (Get-GlowWiring -FlagPath $flag).Count
+$wiringCount = (Get-GlowWiring -LauncherPath $launcher).Count
 
 Write-Host 'empty settings'
-$s = Roundtrip (Merge-GlowHook -Settings ([ordered] @{}) -FlagPath $flag)
+$s = Roundtrip (Merge-GlowHook -Settings ([ordered] @{}) -LauncherPath $launcher)
 Assert 'adds one hook per wiring entry' ((Count-GlowHook $s) -eq $wiringCount)
 Assert 'Stop group has no matcher'      (-not @($s.hooks.Stop)[0].Contains('matcher'))
 Assert 'PreToolUse matcher is set'      (@($s.hooks.PreToolUse)[0]['matcher'] -eq 'AskUserQuestion')
 Assert 'exec form, not shell form'      ($null -ne @(@($s.hooks.Stop)[0]['hooks'])[0]['args'])
+Assert 'launcher path passed as argv, so its space needs no quoting' (
+    @(@(@($s.hooks.Stop)[0]['hooks'])[0]['args']) -contains $launcher)
 
 Write-Host 'idempotent'
-$twice = Roundtrip (Merge-GlowHook -Settings $s -FlagPath $flag)
+$twice = Roundtrip (Merge-GlowHook -Settings $s -LauncherPath $launcher)
 Assert 're-running adds nothing' ((Count-GlowHook $twice) -eq $wiringCount)
 
 Write-Host 'preserves unrelated config'
@@ -69,7 +73,7 @@ $existing = ConvertTo-GlowHashtable (@'
 }
 '@ | ConvertFrom-Json)
 
-$merged = Roundtrip (Merge-GlowHook -Settings $existing -FlagPath $flag)
+$merged = Roundtrip (Merge-GlowHook -Settings $existing -LauncherPath $launcher)
 Assert 'top-level keys survive'      ($merged['model'] -eq 'opus')
 Assert 'foreign matcher group kept'  (@($merged.hooks.PostToolUse | Where-Object { $_['matcher'] -eq 'Edit' }).Count -eq 1)
 Assert 'foreign hook not displaced'  (@(@($merged.hooks.Stop)[0]['hooks'] | Where-Object { $_['command'] -eq 'say done' }).Count -eq 1)
@@ -85,21 +89,19 @@ Assert 'emptied events dropped'     (-not $clean.hooks.Contains('UserPromptSubmi
 Assert 'top-level keys survive'     ($clean['model'] -eq 'opus')
 
 Write-Host 'wsl wiring'
-$wslFlag = '/mnt/c/Users/test user/AppData/Local/claude-glow/glow'
-$w = Roundtrip (Merge-GlowHook -Settings ([ordered] @{}) -FlagPath $wslFlag `
-        -Platform Wsl -TouchExe '/bin/touch' -RmExe '/bin/rm')
+$wslScript = '/mnt/c/Users/test user/AppData/Local/claude-glow/glow.sh'
+$w = Roundtrip (Merge-GlowHook -Settings ([ordered] @{}) -LauncherPath $wslScript -Platform Wsl -ShExe '/bin/sh')
 $wslOn  = @(@($w.hooks.Stop)[0]['hooks'])[0]
 $wslOff = @(@($w.hooks.SessionEnd)[0]['hooks'])[0]
-Assert 'glow-on uses touch'            ($wslOn['command'] -eq '/bin/touch')
-Assert 'glow-off uses rm -f'           ($wslOff['command'] -eq '/bin/rm' -and @($wslOff['args'])[0] -eq '-f')
-Assert 'path passed as an argv entry, so the space needs no quoting' (
-    @($wslOn['args'])[0] -eq $wslFlag)
+Assert 'runs the distro sh'            ($wslOn['command'] -eq '/bin/sh')
+Assert 'on passes the script and on'   (@($wslOn['args'])[0] -eq $wslScript -and @($wslOn['args'])[1] -eq 'on')
+Assert 'off passes off'                (@($wslOff['args'])[1] -eq 'off')
 Assert 'recognised as ours'            ((Count-GlowHook $w) -eq $wiringCount)
 Assert 'uninstall strips wsl entries'  ((Count-GlowHook (Roundtrip (Remove-GlowHook -Settings $w))) -eq 0)
 
 Write-Host 'settings file encoding'
 $tmp = Join-Path $env:TEMP "claude-glow-bom-$PID.json"
-Write-GlowSettings -Settings (Merge-GlowHook -Settings ([ordered] @{ model = 'opus' }) -FlagPath $flag) -Path $tmp
+Write-GlowSettings -Settings (Merge-GlowHook -Settings ([ordered] @{ model = 'opus' }) -LauncherPath $launcher) -Path $tmp
 $bytes = [System.IO.File]::ReadAllBytes($tmp)
 # A leading BOM makes Node's JSON.parse throw, and this file is read by Node.
 Assert 'no UTF-8 BOM' (-not ($bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF))
@@ -111,6 +113,75 @@ Write-Host 'uninstall from a file we never touched'
 $virgin = ConvertTo-GlowHashtable ('{"model":"opus"}' | ConvertFrom-Json)
 $after  = Remove-GlowHook -Settings $virgin
 Assert 'no-op' ($after['model'] -eq 'opus' -and -not $after.Contains('hooks'))
+
+# ---------------------------------------------------------------------------
+# The launcher is what actually fixes the multi-session bug, so drive the real
+# generated script rather than trusting that it says the right things.
+Write-Host 'launcher scripts'
+$stateDir = Join-Path $env:TEMP "claude-glow-launcher-$PID"
+Remove-Item $stateDir -Recurse -Force -ErrorAction SilentlyContinue
+$L = Write-GlowLauncher -StateDir $stateDir
+$sessions = Join-Path $stateDir 'sessions'
+
+function Invoke-Launcher {
+    param([string] $Project, [string] $Action)
+    $prev = $env:CLAUDE_PROJECT_DIR
+    $env:CLAUDE_PROJECT_DIR = $Project
+    try { & cmd.exe /c $L.Cmd $Action 2>&1 | Out-Null }
+    finally {
+        if ($null -eq $prev) { Remove-Item Env:\CLAUDE_PROJECT_DIR -ErrorAction SilentlyContinue }
+        else { $env:CLAUDE_PROJECT_DIR = $prev }
+    }
+}
+function Get-SessionCount { @(Get-ChildItem -LiteralPath $sessions -File -ErrorAction SilentlyContinue).Count }
+
+$projA = 'C:\Users\test user\code\project-alpha'
+$projB = 'D:\work\beta'
+
+Invoke-Launcher $projA 'on'
+Assert 'glow on creates one session file' ((Get-SessionCount) -eq 1)
+
+Invoke-Launcher $projA 'on'
+Assert 'same project twice is still one file' ((Get-SessionCount) -eq 1)
+
+Invoke-Launcher $projB 'on'
+Assert 'a second project adds a second file' ((Get-SessionCount) -eq 2)
+
+# The actual bug: B finishing a tool call used to wipe the single shared flag
+# and silently drop A's request for attention.
+Invoke-Launcher $projB 'off'
+Assert 'one project going off leaves the other waiting' ((Get-SessionCount) -eq 1)
+Assert 'and it is the right one' (
+    @(Get-ChildItem -LiteralPath $sessions -File)[0].Name -like '*project-alpha*')
+
+Invoke-Launcher $projA 'off'
+Assert 'last project going off clears everything' ((Get-SessionCount) -eq 0)
+
+# A path is not a filename. Colons and separators must not survive, or the
+# write silently becomes an NTFS alternate data stream and nothing appears.
+Invoke-Launcher $projA 'on'
+$name = @(Get-ChildItem -LiteralPath $sessions -File)[0].Name
+Assert 'session filename has no colon or backslash' (
+    ($name -notmatch ':') -and ($name -notmatch '\\'))
+Assert 'session filename is within the 255-char limit' ($name.Length -le 255)
+Invoke-Launcher $projA 'off'
+
+# Unset CLAUDE_PROJECT_DIR must degrade to a shared slot, never to a broken
+# command that leaves the glow permanently dark.
+$saved = $env:CLAUDE_PROJECT_DIR
+Remove-Item Env:\CLAUDE_PROJECT_DIR -ErrorAction SilentlyContinue
+& cmd.exe /c $L.Cmd 'on' 2>&1 | Out-Null
+Assert 'still works with no CLAUDE_PROJECT_DIR' ((Get-SessionCount) -eq 1)
+& cmd.exe /c $L.Cmd 'off' 2>&1 | Out-Null
+Assert 'and clears again' ((Get-SessionCount) -eq 0)
+if ($saved) { $env:CLAUDE_PROJECT_DIR = $saved }
+
+$shBytes = [System.IO.File]::ReadAllBytes($L.Sh)
+# /bin/sh rejects a shebang line ending in CR, and this file is written from Windows.
+Assert 'glow.sh has LF line endings' (-not ($shBytes -contains [byte] 13))
+Assert 'glow.sh has no BOM' (-not ($shBytes[0] -eq 0xEF -and $shBytes[1] -eq 0xBB -and $shBytes[2] -eq 0xBF))
+
+Remove-Item $stateDir -Recurse -Force -ErrorAction SilentlyContinue
 
 Write-Host ''
 if ($fails -eq 0) { Write-Host 'all checks passed' -ForegroundColor Green; exit 0 }

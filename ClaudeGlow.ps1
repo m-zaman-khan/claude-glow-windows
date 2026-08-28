@@ -222,10 +222,16 @@ if (-not $createdNew) {
     exit 0
 }
 
-$StateDir = Join-Path $env:LOCALAPPDATA 'claude-glow'
-$FlagPath = Join-Path $StateDir 'glow'
-$LogPath  = Join-Path $StateDir 'claude-glow.log'
+$StateDir    = Join-Path $env:LOCALAPPDATA 'claude-glow'
+# One file per waiting project, so one session finishing a tool call cannot
+# clear a glow another session raised. See Write-GlowLauncher in hooks-lib.ps1.
+$SessionDir  = Join-Path $StateDir 'sessions'
+# The single-file form, kept for manual testing and for hooks installed by an
+# older version that has not been re-installed yet.
+$FlagPath    = Join-Path $StateDir 'glow'
+$LogPath     = Join-Path $StateDir 'claude-glow.log'
 New-Item -ItemType Directory -Path $StateDir -Force | Out-Null
+New-Item -ItemType Directory -Path $SessionDir -Force | Out-Null
 Set-Content -Path (Join-Path $StateDir 'pid') -Value $PID -Encoding ascii
 
 # --- Logging ---------------------------------------------------------------
@@ -286,6 +292,34 @@ $script:Tick        = 0
 $termSet = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
 foreach ($t in $TerminalProcesses) { $termSet.Add($t) | Out-Null }
 
+function Get-WaitingSession {
+    # Names of the projects currently waiting on you. Enumerated rather than
+    # counted so the log can say which ones.
+    try   { return @([System.IO.Directory]::GetFiles($SessionDir) | ForEach-Object { Split-Path -Leaf $_ }) }
+    catch { return @() }
+}
+
+function Test-GlowWanted {
+    if ([System.IO.File]::Exists($FlagPath)) { return $true }
+    # Early-exit on the first entry; this runs about seven times a second.
+    try {
+        $e = [System.IO.Directory]::EnumerateFiles($SessionDir).GetEnumerator()
+        try { return $e.MoveNext() } finally { $e.Dispose() }
+    } catch { return $false }
+}
+
+function Clear-GlowFlag {
+    # Acknowledging clears every waiting session, not just one: you looked at a
+    # terminal, so you have seen the signal. This also sweeps up files left
+    # behind by a session that died before its SessionEnd hook could run.
+    try { [System.IO.File]::Delete($FlagPath) } catch { }
+    try {
+        foreach ($f in [System.IO.Directory]::GetFiles($SessionDir)) {
+            try { [System.IO.File]::Delete($f) } catch { }
+        }
+    } catch { }
+}
+
 function Get-ScreenSignature {
     ([System.Windows.Forms.Screen]::AllScreens | ForEach-Object {
         '{0},{1},{2},{3}' -f $_.Bounds.X, $_.Bounds.Y, $_.Bounds.Width, $_.Bounds.Height
@@ -320,7 +354,13 @@ function Set-Glow {
     param([bool] $On)
     if ($script:GlowOn -eq $On) { return }
     $script:GlowOn = $On
-    Write-GlowLog ('glow    {0}' -f $(if ($On) { 'ON' } else { 'off' }))
+    if ($On) {
+        $waiting = Get-WaitingSession
+        Write-GlowLog ('glow    ON   waiting: {0}' -f $(
+            if ($waiting.Count) { $waiting -join ', ' } else { '(manual flag)' }))
+    } else {
+        Write-GlowLog 'glow    off'
+    }
     $script:TargetAlpha = if ($On) { 255 } else { 0 }
     $fadeTimer.Start()
 }
@@ -387,10 +427,10 @@ $timer.Add_Tick({
         # Monitors are hotplugged about once a day, not seven times a second.
         if (($script:Tick++ % 13) -eq 0) { Sync-Window }
 
-        $want = (-not $script:Paused) -and [System.IO.File]::Exists($FlagPath)
+        $want = (-not $script:Paused) -and (Test-GlowWanted)
         if ($want -and (Test-FocusMovedToTerminal)) {
             Write-GlowLog 'clear   focus moved to a terminal'
-            try { [System.IO.File]::Delete($FlagPath) } catch { }
+            Clear-GlowFlag
             $want = $false
         } elseif (-not $want) {
             [void] (Test-FocusMovedToTerminal)   # keep focus history warm while idle

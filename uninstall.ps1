@@ -54,7 +54,7 @@ if (Test-Path -LiteralPath $settingsPath) {
 # uninstall never leaves hooks pointing at a flag file nothing writes.
 $distro = Get-WslDefaultDistro
 if ($distro) {
-    $target = Get-WslGlowTarget -Distro $distro -WindowsFlagPath (Join-Path $stateDir 'glow')
+    $target = Get-WslGlowTarget -Distro $distro -WindowsScriptPath (Join-Path $stateDir 'glow.sh')
     if ($target -and (Test-Path -LiteralPath $target.SettingsPath)) {
         $wslSettings = Read-GlowSettings -Path $target.SettingsPath
         $wslBefore   = ($wslSettings | ConvertTo-Json -Depth 32)

@@ -41,6 +41,12 @@ if (-not (Test-Path -LiteralPath $overlay)) {
 
 New-Item -ItemType Directory -Path $stateDir -Force | Out-Null
 
+# --- 0. Launcher scripts ---------------------------------------------------
+# The hooks call these rather than writing the flag inline, so that each project
+# gets its own file and one session cannot clear another's glow.
+$launcher = Write-GlowLauncher -StateDir $stateDir
+Write-Host "Wrote launchers to $stateDir"
+
 # --- 1. Hooks --------------------------------------------------------------
 if (Test-Path -LiteralPath $settingsPath) {
     $backup = "$settingsPath.claude-glow-backup-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
@@ -49,7 +55,7 @@ if (Test-Path -LiteralPath $settingsPath) {
 }
 
 $settings = Read-GlowSettings -Path $settingsPath
-$settings = Merge-GlowHook -Settings $settings -FlagPath $flagPath
+$settings = Merge-GlowHook -Settings $settings -LauncherPath $launcher.Cmd
 Write-GlowSettings -Settings $settings -Path $settingsPath
 Write-Host "Wired hooks into $settingsPath"
 
@@ -59,7 +65,7 @@ if ($Wsl) {
     if (-not $distro) {
         Write-Warning 'No WSL distro found; skipping WSL wiring.'
     } else {
-        $target = Get-WslGlowTarget -Distro $distro -WindowsFlagPath $flagPath
+        $target = Get-WslGlowTarget -Distro $distro -WindowsScriptPath $launcher.Sh
         if (-not $target) {
             Write-Warning "Could not reach WSL distro '$distro'; skipping WSL wiring."
         } else {
@@ -69,10 +75,10 @@ if ($Wsl) {
                 Write-Host "Backed up WSL settings to $wslBackup"
             }
             $wslSettings = Read-GlowSettings -Path $target.SettingsPath
-            $wslSettings = Merge-GlowHook -Settings $wslSettings -FlagPath $target.FlagPath `
-                -Platform Wsl -TouchExe $target.TouchExe -RmExe $target.RmExe
+            $wslSettings = Merge-GlowHook -Settings $wslSettings -LauncherPath $target.ScriptPath `
+                -Platform Wsl -ShExe $target.ShExe
             Write-GlowSettings -Settings $wslSettings -Path $target.SettingsPath
-            Write-Host "Wired WSL hooks for '$($target.Distro)' -> $($target.FlagPath)"
+            Write-Host "Wired WSL hooks for '$($target.Distro)' -> $($target.ScriptPath)"
         }
     }
 }
@@ -94,7 +100,11 @@ if ($NoAutoStart) {
 
 # --- 3. Start it -----------------------------------------------------------
 # The overlay holds a named mutex, so a second copy exits on its own.
+# Start dark. Session files from a previous run belong to sessions that are long
+# gone, and a glow nobody can explain is worse than no glow.
 Remove-Item -LiteralPath $flagPath -Force -ErrorAction SilentlyContinue
+Get-ChildItem -LiteralPath (Join-Path $stateDir 'sessions') -File -ErrorAction SilentlyContinue |
+    Remove-Item -Force -ErrorAction SilentlyContinue
 # -ArgumentList joins the array with spaces and quotes nothing, so the script
 # path has to carry its own quotes or a profile under C:\Users\First Last breaks.
 Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden -ArgumentList @(
