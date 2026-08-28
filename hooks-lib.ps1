@@ -341,7 +341,10 @@ function Get-GlowSettingsPath {
 function Read-GlowSettings {
     param([Parameter(Mandatory)] [string] $Path)
     if (-not (Test-Path -LiteralPath $Path)) { return [ordered] @{} }
-    $raw = Get-Content -LiteralPath $Path -Raw
+    # Read as UTF-8 explicitly. Get-Content -Raw defaults to the ANSI codepage on
+    # PowerShell 5.1, which mangles every non-ASCII char and re-inflates it on
+    # the next write - the file grows ~3x per round trip until it is unreadable.
+    $raw = [System.IO.File]::ReadAllText($Path, (New-Object System.Text.UTF8Encoding $false))
     if ([string]::IsNullOrWhiteSpace($raw)) { return [ordered] @{} }
     return ConvertTo-GlowHashtable ($raw.TrimStart([char] 0xFEFF) | ConvertFrom-Json)
 }

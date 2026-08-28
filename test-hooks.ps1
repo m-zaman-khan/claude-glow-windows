@@ -60,11 +60,16 @@ Write-Host 'finished vs blocked'
 $stopHook = @(@($s.hooks.Stop)[0]['hooks'])[0]
 $askHook  = @(@($s.hooks.PreToolUse)[0]['hooks'])[0]
 $notifHook= @(@($s.hooks.Notification)[0]['hooks'])[0]
-$offHook  = @(@($s.hooks.SessionEnd)[0]['hooks'])[0]
+$endHook  = @(@($s.hooks.SessionEnd)[0]['hooks'])[0]
+$offHook  = @(@($s.hooks.UserPromptSubmit)[0]['hooks'])[0]
 Assert 'Stop marks the turn finished'        (@($stopHook['args'])[-1] -eq 'done')
 Assert 'AskUserQuestion marks it blocked'    (@($askHook['args'])[-1]  -eq 'on')
 Assert 'permission prompts mark it blocked'  (@($notifHook['args'])[-1] -eq 'on')
-Assert 'SessionEnd clears'                   (@($offHook['args'])[-1]  -eq 'off')
+Assert 'answering clears'                    (@($offHook['args'])[-1]  -eq 'off')
+# SessionEnd is not the same as answering: with claude -p the session ends the
+# instant the turn does, and clearing the finished marker there would kill the
+# signal before it could ever show.
+Assert 'SessionEnd only drops the block'     (@($endHook['args'])[-1]  -eq 'end')
 
 Write-Host 'idempotent'
 $twice = Roundtrip (Merge-GlowHook -Settings $s -LauncherPath $launcher)
@@ -105,12 +110,14 @@ $wslScript = '/mnt/c/Users/test user/AppData/Local/claude-glow/glow.sh'
 $w = Roundtrip (Merge-GlowHook -Settings ([ordered] @{}) -LauncherPath $wslScript -ShExe '/bin/sh')
 $wslDone = @(@($w.hooks.Stop)[0]['hooks'])[0]
 $wslOn   = @(@($w.hooks.PreToolUse)[0]['hooks'])[0]
-$wslOff  = @(@($w.hooks.SessionEnd)[0]['hooks'])[0]
+$wslOff  = @(@($w.hooks.UserPromptSubmit)[0]['hooks'])[0]
+$wslEnd  = @(@($w.hooks.SessionEnd)[0]['hooks'])[0]
 Assert 'runs the distro sh'              ($wslDone['command'] -eq '/bin/sh')
 Assert 'passes the script path first'    (@($wslDone['args'])[0] -eq $wslScript)
 Assert 'Stop passes done'                (@($wslDone['args'])[1] -eq 'done')
 Assert 'a block passes on'               (@($wslOn['args'])[1]   -eq 'on')
 Assert 'off passes off'                  (@($wslOff['args'])[1]  -eq 'off')
+Assert 'SessionEnd passes end'           (@($wslEnd['args'])[1]  -eq 'end')
 Assert 'recognised as ours'            ((Count-GlowHook $w) -eq $wiringCount)
 Assert 'uninstall strips wsl entries'  ((Count-GlowHook (Roundtrip (Remove-GlowHook -Settings $w))) -eq 0)
 
@@ -249,6 +256,13 @@ Assert 'a finished turn is marked separately' (
 Invoke-Session 'sess-ccc' 'off'
 Assert 'off clears the finished marker too' (
     -not (Test-Path (Join-Path $sessions 'sess-ccc.done')))
+
+Invoke-Session 'sess-ddd' 'done'
+Invoke-Session 'sess-ddd' 'on'
+Invoke-Session 'sess-ddd' 'end'
+Assert 'end drops the block'                 (-not (Test-Path (Join-Path $sessions 'sess-ddd')))
+Assert 'but leaves the finished turn to show' (Test-Path (Join-Path $sessions 'sess-ddd.done'))
+Invoke-Session 'sess-ddd' 'off'
 Assert 'keyed on the session id, not the project'  (
     @(Get-ChildItem -LiteralPath $sessions -File).Name -contains 'sess-aaa')
 

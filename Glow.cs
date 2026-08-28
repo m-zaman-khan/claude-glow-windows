@@ -130,6 +130,11 @@ static class Glow
     // once it has caught your eye it is spent, and an idle tab must not hold the
     // screen. Blocked sessions ignore this and stay until they are dealt with.
     static int _doneTtlMs      = 5000;
+    // Where the hooks leave their markers. Overridable so the tests can run
+    // against a throwaway directory: pointing them at the live one meant an
+    // interrupted run could leave a blocked marker behind, and blocked markers
+    // never expire - so the screen stays lit until someone works out why.
+    static string _stateDirArg = null;
     // ------------------------------------------------------------- state
     static string _stateDir, _sessionDir, _flagPath, _logPath;
     static readonly List<Strip> _strips = new List<Strip>();
@@ -191,10 +196,19 @@ static class Glow
         ParseArgs(argv);
 
         bool createdNew;
-        _mutex = new Mutex(true, "Local\\ClaudeCodeGlow", out createdNew);
+        // Namespaced by state directory: a test copy on its own directory must
+        // not be turned away because the real overlay already holds the mutex.
+        string mutexName = "Local\\ClaudeCodeGlow";
+        if (!string.IsNullOrEmpty(_stateDirArg)) {
+            mutexName += "-" + Math.Abs(_stateDirArg.ToLowerInvariant().GetHashCode())
+                                   .ToString(CultureInfo.InvariantCulture);
+        }
+        _mutex = new Mutex(true, mutexName, out createdNew);
         if (!createdNew) return 0;
 
-        _stateDir   = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "claude-glow");
+        _stateDir   = string.IsNullOrEmpty(_stateDirArg)
+            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "claude-glow")
+            : _stateDirArg;
         _sessionDir = Path.Combine(_stateDir, "sessions");
         _flagPath   = Path.Combine(_stateDir, "glow");
         _logPath    = Path.Combine(_stateDir, "claude-glow.log");
@@ -266,6 +280,7 @@ static class Glow
                     case "pollms":    _pollMs = Math.Max(30, int.Parse(v, CultureInfo.InvariantCulture)); i++; break;
                     case "gracems":        _graceMs = Math.Max(0, int.Parse(v, CultureInfo.InvariantCulture)); i++; break;
                     case "donettlms":      _doneTtlMs = Math.Max(0, int.Parse(v, CultureInfo.InvariantCulture)); i++; break;
+                    case "statedir":       _stateDirArg = v; i++; break;
                 }
             } catch { }
         }

@@ -19,8 +19,12 @@ Add-Type -Namespace G -Name W -MemberDefinition @'
 '@
 [G.W]::SetProcessDpiAwarenessContext([IntPtr] -4) | Out-Null
 
-$state = Join-Path $env:LOCALAPPDATA 'claude-glow'
+# A throwaway state directory, never the live one. Pointing these at the real
+# folder meant an interrupted run could leave a blocked marker behind - and
+# blocked markers never expire, so the screen stayed lit with no explanation.
+$state = Join-Path $env:TEMP "claude-glow-test-$PID"
 $sess  = Join-Path $state 'sessions'
+New-Item -ItemType Directory -Path $sess -Force | Out-Null
 $fails = 0
 function Assert { param([string] $N, [bool] $C)
     if ($C) { Write-Host "  ok   $N" } else { Write-Host "  FAIL $N" -ForegroundColor Red; $script:fails++ } }
@@ -45,13 +49,8 @@ $exe = Build-GlowExe -SourcePath (Join-Path (Split-Path -Parent $MyInvocation.My
 if (-not $exe) { Write-Host 'FAIL could not compile Glow.cs' -ForegroundColor Red; exit 1 }
 
 # 2s grace, 3s ttl instead of 3s / 5s so the run stays short.
-Get-Content (Join-Path $state 'pid') -ErrorAction SilentlyContinue |
-    ForEach-Object { Stop-Process -Id $_ -Force -ErrorAction SilentlyContinue }
-Start-Sleep -Milliseconds 600
-New-Item -ItemType Directory -Path $sess -Force | Out-Null
-Get-ChildItem $sess -File -ErrorAction SilentlyContinue | Remove-Item -Force
-Remove-Item (Join-Path $state 'glow') -Force -ErrorAction SilentlyContinue
-$p = Start-Process $exe -PassThru -WindowStyle Hidden -ArgumentList '-GraceMs','2000','-DoneTtlMs','3000'
+$p = Start-Process $exe -PassThru -WindowStyle Hidden `
+     -ArgumentList '-GraceMs','2000','-DoneTtlMs','3000','-StateDir',$state
 Start-Sleep -Seconds 3
 $base = Get-Warmth
 
@@ -125,9 +124,10 @@ if ($strip -ne [IntPtr]::Zero) {
     Assert 'the overlay survives it' (-not $p.HasExited)
 }
 
-Stop-Process -Id $p.Id -Force
+Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
 Start-Sleep -Milliseconds 400
 Remove-Item $exe -Force -ErrorAction SilentlyContinue
+Remove-Item $state -Recurse -Force -ErrorAction SilentlyContinue
 Write-Host ''
 if ($fails -eq 0) { Write-Host 'all grace-rule checks passed' -ForegroundColor Green; exit 0 }
 Write-Host "$fails failed" -ForegroundColor Red

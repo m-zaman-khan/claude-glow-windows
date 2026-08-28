@@ -32,7 +32,7 @@ $overlay = Build-GlowExe -SourcePath (Join-Path $PSScriptRoot 'Glow.cs') `
                          -OutputPath (Join-Path $env:TEMP "claude-glow-test-$PID.exe")
 if (-not $overlay) { Write-Host 'FAIL could not compile Glow.cs' -ForegroundColor Red; exit 1 }
 Write-Host "overlay under test: $overlay"
-$flag    = Join-Path $env:LOCALAPPDATA 'claude-glow\glow'
+$flag    = Join-Path $env:TEMP "claude-glow-overlay-$PID\glow"
 $err     = Join-Path $env:TEMP 'claude-glow-test-stderr.txt'
 $out     = Join-Path $env:TEMP 'claude-glow-test-stdout.txt'
 $fails   = 0
@@ -41,17 +41,16 @@ function Assert { param([string]$N, [bool]$C)
 
 Remove-Item $flag, $err, $out -Force -ErrorAction SilentlyContinue
 
-# A running copy holds the single-instance mutex and this one would exit at once.
-Get-Content (Join-Path $env:LOCALAPPDATA 'claude-glow\pid') -ErrorAction SilentlyContinue |
-    ForEach-Object { Stop-Process -Id $_ -Force -ErrorAction SilentlyContinue }
-Start-Sleep -Milliseconds 600
-Get-ChildItem (Join-Path $env:LOCALAPPDATA 'claude-glow\sessions') -File -ErrorAction SilentlyContinue |
-    Remove-Item -Force
+# Its own throwaway state directory, so a live overlay is neither disturbed nor
+# left with markers if this run is interrupted. The mutex is namespaced by state
+# directory, so both can run at once.
+$testState = Join-Path $env:TEMP "claude-glow-overlay-$PID"
+New-Item -ItemType Directory -Path (Join-Path $testState 'sessions') -Force | Out-Null
 
 # Grace off: this file is about geometry and pixels. When the glow is allowed to
 # appear is a timing question, and test-grace.ps1 owns it.
 $p = Start-Process $overlay -PassThru -WindowStyle Hidden -RedirectStandardError $err -RedirectStandardOutput $out `
-     -ArgumentList '-GraceMs', '0', '-GraceFocusedMs', '0'
+     -ArgumentList '-GraceMs', '0', '-DoneTtlMs', '600000', '-StateDir', $testState
 Start-Sleep -Seconds 5
 
 if ($p.HasExited) {
@@ -180,7 +179,7 @@ Assert 'bottom band clears too' ([Math]::Abs($bAfter.Warmth - $bBefore.Warmth) -
 # Two concurrent sessions. The bug this guards: one session finishing a tool
 # call used to delete the single shared flag and drop the other session's
 # request for attention on the floor.
-$sessions = Join-Path $env:LOCALAPPDATA 'claude-glow\sessions'
+$sessions = Join-Path $env:TEMP "claude-glow-overlay-$PID\sessions"
 New-Item -ItemType Directory -Path $sessions -Force | Out-Null
 Get-ChildItem -LiteralPath $sessions -File -EA SilentlyContinue | Remove-Item -Force -EA SilentlyContinue
 
@@ -209,6 +208,7 @@ Assert 'goes dark once the last one clears'       ([Math]::Abs($noneWaiting.Warm
 Stop-Process -Id $p.Id -Force
 Start-Sleep -Milliseconds 300
 Remove-Item -LiteralPath $overlay -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath $testState -Recurse -Force -ErrorAction SilentlyContinue
 $stderr = if (Test-Path $err) { (Get-Content $err -Raw) } else { '' }
 Assert 'no stderr output' ([string]::IsNullOrWhiteSpace($stderr))
 if (-not [string]::IsNullOrWhiteSpace($stderr)) { Write-Host $stderr }

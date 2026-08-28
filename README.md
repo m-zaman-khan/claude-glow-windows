@@ -71,10 +71,31 @@ alone costs ~90 MB before it draws anything.
 ## Install
 
 ```powershell
-git clone https://github.com/<you>/claude-glow-windows
+irm https://raw.githubusercontent.com/OWNER/claude-glow-windows/main/install.ps1 | iex
+```
+
+To wire WSL at the same time, pass arguments through a script block:
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/OWNER/claude-glow-windows/main/install.ps1))) -Wsl
+```
+
+That downloads the sources to `%LOCALAPPDATA%\claude-glow\app`, compiles the
+overlay there, and wires the hooks. No admin rights, no execution-policy change
+(piped script blocks aren't subject to it), and nothing prebuilt is downloaded —
+the only binary on your machine is the 20 KB one compiled from the `Glow.cs` you
+can read in this repo.
+
+Prefer a clone? That works unchanged:
+
+```powershell
+git clone https://github.com/OWNER/claude-glow-windows
 cd claude-glow-windows
 powershell -ExecutionPolicy Bypass -File install.ps1
 ```
+
+`install.ps1` detects which way it was run: from a clone it uses the sources
+beside it, piped from the web it fetches them first.
 
 No restart needed: Claude Code watches its settings files and reloads `hooks`
 into running sessions.
@@ -94,8 +115,9 @@ It is safe to re-run; existing entries are replaced rather than duplicated, and
 hooks belonging to anything else are left alone. Pass `-NoAutoStart` to skip the
 Startup shortcut.
 
-The overlay runs from wherever you cloned it, so `git pull` is enough to update
-and moving or deleting the clone will break the Startup shortcut.
+The compiled overlay lives in `%LOCALAPPDATA%\claude-glow\`, and the Startup
+shortcut points there — not at the clone. Moving or deleting your clone will not
+break a running install. To update, re-run the installer.
 
 ### WSL
 
@@ -128,6 +150,12 @@ Right-click it for:
 - **Exit** — stop the overlay (it comes back at next login; use `uninstall.ps1` to remove it for good)
 
 ## Uninstall
+
+```powershell
+& "$env:LOCALAPPDATA\claude-glow\app\uninstall.ps1"
+```
+
+or, if you installed from a clone:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File uninstall.ps1
