@@ -9,7 +9,8 @@
   3. Starts the overlay now
 
   Safe to re-run; steps already applied are skipped.
-  Restart Claude Code afterwards so it picks up the new hook wiring.
+  Claude Code watches its settings files and reloads hooks without a restart,
+  so running sessions pick the wiring up on their own.
 #>
 #Requires -Version 5.1
 [CmdletBinding()]
@@ -123,5 +124,6 @@ Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden -ArgumentList @(
 )
 
 Write-Host ''
-Write-Host 'claude-glow is running. Restart Claude Code to activate the hooks.'
+Write-Host 'claude-glow is running. Claude Code reloads hooks on its own -'
+Write-Host 'no restart needed, in the terminal or in the VS Code / Cursor extension.'
 Write-Host "Test it now with:  New-Item -ItemType File -Force '$flagPath'"

@@ -22,7 +22,29 @@ which does the same thing on macOS via Hammerspoon.
 No Hammerspoon-equivalent to install, no .NET SDK, no build step, no `jq`. The
 overlay is a single PowerShell script drawing through Win32 directly.
 
-Claude Code running inside **WSL** is supported — see [WSL](#wsl).
+### Which Claude Code front-ends this covers
+
+The hooks go in `%USERPROFILE%\.claude\settings.json` — *user* scope, "you, in
+every project on this machine". The terminal CLI, the VS Code and JetBrains
+extensions, and the desktop app
+[all read the same settings files](https://code.claude.com/docs/en/settings), so
+one install covers all of them:
+
+| | |
+| --- | --- |
+| Terminal (PowerShell, Windows Terminal, Git Bash…) | ✅ |
+| VS Code / Cursor / Windsurf extension panel | ✅ |
+| JetBrains plugin | ✅ |
+| Claude desktop app | ✅ |
+| Claude Code inside WSL | ✅ with `-Wsl`, see [WSL](#wsl) |
+| [Claude Code on the web](https://code.claude.com/docs/en/claude-code-on-the-web) | ❌ runs on a different machine |
+
+A cloud session's hooks fire on Anthropic's machine, not yours, so nothing can
+reach your screen. That one is not fixable from here.
+
+Note that the glow is raised by *events* — a finished turn, a permission prompt —
+not by Claude Code starting up. Opening a session does nothing until Claude
+actually needs you.
 
 ### Resource usage
 
@@ -48,7 +70,8 @@ cd claude-glow-windows
 powershell -ExecutionPolicy Bypass -File install.ps1
 ```
 
-Then restart Claude Code so it picks up the new hook wiring.
+No restart needed: Claude Code watches its settings files and reloads `hooks`
+into running sessions.
 
 The installer:
 
@@ -78,9 +101,8 @@ That wires your WSL **default** distro in addition to Windows; pass
 Windows side — only the hooks go into the distro, at
 `~/.claude/settings.json`, reached over `\\wsl.localhost\`.
 
-The Linux hooks call that distro's own `touch` and `rm`, resolved at install time
-with `command -v`, so distros that keep coreutils in `/bin` rather than `/usr/bin`
-work too. Restart Claude Code inside WSL afterwards.
+The Linux hooks run that distro's own `sh`, resolved at install time with
+`command -v`, so busybox distros work too.
 
 `uninstall.ps1` cleans WSL hooks automatically whether or not you used `-Wsl`.
 
@@ -197,11 +219,18 @@ rebuilt — or edit the shortcut's arguments directly.
 ```
 WindowsTerminal, powershell, pwsh, cmd, mintty,
 alacritty, wezterm-gui, kitty, Hyper, Tabby, WarpTerminal,
-Code, Code - Insiders, Cursor, windsurf
+Code, Code - Insiders, Cursor, windsurf, Kiro,
+idea64, pycharm64, webstorm64, phpstorm64, rider64,
+goland64, clion64, rubymine64, studio64,
+Claude
 ```
 
 Process names, without `.exe`. To find one, focus the app and run
 `Get-Process | Where-Object MainWindowTitle | Select-Object ProcessName, MainWindowTitle`.
+
+The editors and IDEs are there because Claude Code runs *inside* them — the
+extension panel is not a terminal, so focusing the window is the only
+acknowledgement gesture available.
 
 `conhost` and `OpenConsole` are deliberately **not** in that list. They host
 consoles for every background CLI tool on the machine, not just terminals you sit

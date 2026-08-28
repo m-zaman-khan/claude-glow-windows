@@ -41,9 +41,17 @@ param(
     # WindowsTerminal anyway. Add 'conhost' back if you have set the legacy
     # Windows Console Host as your default terminal.
     [string[]] $TerminalProcesses = @(
+        # Terminals
         'WindowsTerminal', 'powershell', 'pwsh', 'cmd',
         'mintty', 'alacritty', 'wezterm-gui', 'kitty', 'Hyper', 'Tabby', 'WarpTerminal',
-        'Code', 'Code - Insiders', 'Cursor', 'windsurf'
+        # Editors that host Claude Code, either as the extension panel or an
+        # integrated terminal
+        'Code', 'Code - Insiders', 'Cursor', 'windsurf', 'Kiro',
+        # JetBrains IDEs, which run the Claude Code plugin
+        'idea64', 'pycharm64', 'webstorm64', 'phpstorm64', 'rider64',
+        'goland64', 'clion64', 'rubymine64', 'studio64',
+        # The Claude desktop app
+        'Claude'
     )
 )
 
