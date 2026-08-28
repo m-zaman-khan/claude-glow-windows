@@ -70,8 +70,6 @@ static class Glow
     [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr h, IntPtr dc);
     [DllImport("user32.dll")] static extern bool UpdateLayeredWindow(IntPtr h, IntPtr dst, ref POINT pd, ref SIZE ps, IntPtr src, ref POINT psrc, int key, ref BLENDFUNCTION bf, int flags);
     [DllImport("user32.dll")] static extern IntPtr LoadCursor(IntPtr h, int c);
-    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
-    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
     [DllImport("user32.dll")] static extern IntPtr SetTimer(IntPtr h, IntPtr id, uint ms, IntPtr proc);
     [DllImport("user32.dll")] static extern bool KillTimer(IntPtr h, IntPtr id);
@@ -89,9 +87,6 @@ static class Glow
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern bool Shell_NotifyIcon(uint msg, ref NOTIFYICONDATA d);
     [DllImport("shcore.dll")] static extern int GetDpiForMonitor(IntPtr hmon, int type, out uint dx, out uint dy);
     [DllImport("kernel32.dll")] static extern IntPtr GetModuleHandle(string n);
-    [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(int access, bool inherit, uint pid);
-    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr h, int flags, StringBuilder buf, ref int size);
 
     const int WS_EX_LAYERED = 0x80000, WS_EX_TRANSPARENT = 0x20, WS_EX_TOOLWINDOW = 0x80,
               WS_EX_NOACTIVATE = 0x8000000, WS_EX_TOPMOST = 0x8;
@@ -107,11 +102,10 @@ static class Glow
     const uint TPM_RIGHTBUTTON = 0x0002;
     const uint NIM_ADD = 0, NIM_DELETE = 2;
     const uint NIF_MESSAGE = 0x01, NIF_ICON = 0x02, NIF_TIP = 0x04;
-    const int PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
     static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
     const uint SWP_NOSIZE = 0x0001, SWP_NOMOVE = 0x0002, SWP_NOACTIVATE = 0x0010;
     static readonly IntPtr ID_POLL = (IntPtr)1, ID_FADE = (IntPtr)2;
-    const uint CMD_TEST = 100, CMD_PAUSE = 101, CMD_LOG = 102, CMD_EXIT = 103;
+    const uint CMD_TEST = 100, CMD_PAUSE = 101, CMD_LOG = 102, CMD_EXIT = 103, CMD_DISMISS = 104;
 
     // ------------------------------------------------------------ config
     static Color _color     = ColorTranslator.FromHtml("#FF7300");
@@ -119,16 +113,6 @@ static class Glow
     static int _thickness   = 42;
     static int _fadeMs      = 180;
     static int _pollMs      = 150;
-    static readonly HashSet<string> _terminals =
-        new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
-            "WindowsTerminal","powershell","pwsh","cmd","mintty","alacritty","wezterm-gui",
-            "kitty","Hyper","Tabby","WarpTerminal",
-            "Code","Code - Insiders","Cursor","windsurf","Kiro",
-            "idea64","pycharm64","webstorm64","phpstorm64","rider64",
-            "goland64","clion64","rubymine64","studio64",
-            "Claude"
-        };
-
     // ------------------------------------------------------------- state
     static string _stateDir, _sessionDir, _flagPath, _logPath;
     static readonly List<Strip> _strips = new List<Strip>();
@@ -136,8 +120,6 @@ static class Glow
     static IntPtr _owner;
     static bool _glowOn, _paused;
     static int _alpha, _targetAlpha, _fadeStep = 24;
-    static IntPtr _lastFg = IntPtr.Zero;
-    static bool _lastWasTerminal;
     static string _screenSig = "";
     static string _lastError = "";
     static int _errorRepeat;
@@ -255,14 +237,6 @@ static class Glow
                     case "thickness": _thickness = int.Parse(v, CultureInfo.InvariantCulture); i++; break;
                     case "fadems":    _fadeMs = int.Parse(v, CultureInfo.InvariantCulture); i++; break;
                     case "pollms":    _pollMs = Math.Max(30, int.Parse(v, CultureInfo.InvariantCulture)); i++; break;
-                    case "terminalprocesses":
-                        _terminals.Clear();
-                        foreach (string t in v.Split(',')) {
-                            string n = t.Trim();
-                            if (n.Length > 0) _terminals.Add(n);
-                        }
-                        i++;
-                        break;
                 }
             } catch { }
         }
@@ -385,9 +359,9 @@ static class Glow
 
     static void ClearFlags()
     {
-        // Acknowledging clears every waiting session: you looked at a terminal, so
-        // you have seen the signal. Also sweeps up files left by a session that
-        // died before its SessionEnd hook ran.
+        // Only ever called because you asked for it from the tray. It clears
+        // every waiting session at once, which also sweeps up files left by a
+        // session that died before its SessionEnd hook could run.
         try { if (File.Exists(_flagPath)) File.Delete(_flagPath); } catch { }
         try { foreach (string f in Directory.GetFiles(_sessionDir)) { try { File.Delete(f); } catch { } } } catch { }
     }
@@ -426,36 +400,6 @@ static class Glow
         if (_alpha == _targetAlpha) KillTimer(_owner, ID_FADE);
     }
 
-    static bool FocusMovedToTerminal()
-    {
-        // Only a *transition* into a terminal clears the glow. If one was already
-        // frontmost when Claude stopped, the glow stays up: you may well be
-        // looking somewhere else.
-        IntPtr fg = GetForegroundWindow();
-        if (fg == _lastFg) return false;
-        _lastFg = fg;
-
-        bool isTerm = false;
-        if (fg != IntPtr.Zero) {
-            uint pid;
-            GetWindowThreadProcessId(fg, out pid);
-            if (pid != 0) {
-                IntPtr h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
-                if (h != IntPtr.Zero) {
-                    try {
-                        StringBuilder sb = new StringBuilder(1024);
-                        int len = sb.Capacity;
-                        if (QueryFullProcessImageName(h, 0, sb, ref len))
-                            isTerm = _terminals.Contains(Path.GetFileNameWithoutExtension(sb.ToString()));
-                    } finally { CloseHandle(h); }
-                }
-            }
-        }
-        bool moved = isTerm && !_lastWasTerminal;
-        _lastWasTerminal = isTerm;
-        return moved;
-    }
-
     static int _tick;
 
     static void PollTick()
@@ -469,15 +413,11 @@ static class Glow
             if (_glowOn && (_tick % 13) == 6) { foreach (Strip st in _strips) st.Raise(); }
             _tick++;
 
-            bool want = GlowWanted();
-            if (want && FocusMovedToTerminal()) {
-                Log("clear   focus moved to a terminal");
-                ClearFlags();
-                want = false;
-            } else if (!want) {
-                FocusMovedToTerminal();          // keep focus history warm while idle
-            }
-            SetGlow(want);
+            // Nothing here clears anything. Which app is frontmost says nothing
+            // about which session you looked at - four Claude tabs in one editor
+            // are one process - so a glow can only be cleared by that session
+            // getting a prompt, or by you dismissing it from the tray.
+            SetGlow(GlowWanted());
 
             if (_errorRepeat > 0) {
                 Log(string.Format(CultureInfo.InvariantCulture,
@@ -508,7 +448,7 @@ static class Glow
             using (SolidBrush b = new SolidBrush(_color)) g.FillEllipse(b, 1, 1, 14, 14);
             _nid.hIcon = bmp.GetHicon();
         }
-        _nid.szTip = "claude-glow";
+        _nid.szTip = "claude-glow — left-click to dismiss";
         _trayAdded = Shell_NotifyIcon(NIM_ADD, ref _nid);
     }
 
@@ -522,6 +462,7 @@ static class Glow
     static void ShowMenu()
     {
         IntPtr menu = CreatePopupMenu();
+        AppendMenu(menu, MF_STRING, CMD_DISMISS, "Dismiss all");
         AppendMenu(menu, MF_STRING, CMD_TEST, "Test glow");
         AppendMenu(menu, MF_STRING, CMD_PAUSE, _paused ? "Resume" : "Pause");
         AppendMenu(menu, MF_STRING, CMD_LOG, "Open log");
@@ -541,6 +482,10 @@ static class Glow
     static void OnCommand(uint id)
     {
         switch (id) {
+            case CMD_DISMISS:
+                Log("tray    dismissed by hand");
+                ClearFlags();
+                break;
             case CMD_TEST:
                 try { File.WriteAllText(_flagPath, ""); } catch { }
                 break;
@@ -568,7 +513,10 @@ static class Glow
                 break;
             case WM_TRAY:
                 uint ev = (uint)l.ToInt64();
-                if (ev == WM_RBUTTONUP || ev == WM_LBUTTONUP) { ShowMenu(); return IntPtr.Zero; }
+                // Left-click is the quick "yes, I have seen all of it" gesture;
+                // right-click opens the menu.
+                if (ev == WM_LBUTTONUP) { Log("tray    dismissed by click"); ClearFlags(); return IntPtr.Zero; }
+                if (ev == WM_RBUTTONUP) { ShowMenu(); return IntPtr.Zero; }
                 break;
             case WM_COMMAND:
                 OnCommand((uint)(w.ToInt64() & 0xFFFF));

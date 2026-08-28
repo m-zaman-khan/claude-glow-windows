@@ -121,6 +121,7 @@ The Linux hooks run that distro's own `sh`, resolved at install time with
 The overlay puts a dot in the notification area, coloured to match your glow.
 Right-click it for:
 
+- **Dismiss all** — clear every waiting session at once. Left-clicking the icon does the same thing.
 - **Test glow** — raise the flag by hand, to check the overlay without waiting on Claude
 - **Pause / Resume** — ignore the flag entirely, for demos and screen shares
 - **Open log** — the log described under [Troubleshooting](#troubleshooting)
@@ -175,8 +176,7 @@ constant alpha, so nothing repaints after startup. Band thickness is scaled by
 each monitor's own DPI, so it looks the same size on a 4K laptop panel as on a
 1080p external.
 
-A single 150ms timer watches the session directory, the foreground window, and
-the monitor layout. It is plain Win32 — no WinForms, no WPF.
+A single 150ms timer watches the session directory and the monitor layout. It is plain Win32 — no WinForms, no WPF.
 
 The strips re-assert `HWND_TOPMOST` whenever the glow comes on, and every couple
 of seconds while it is lit. The taskbar is topmost too, and among topmost
@@ -210,15 +210,22 @@ actually require input:
 | `UserPromptSubmit` | off | You sent a prompt — Claude is working again |
 | `PostToolUse` | off | A tool finished; covers the "you approved a permission" case, since no hook fires at the approve-click moment |
 | `SessionEnd` | off | Session closed |
-| *focus moves to a terminal* | off | You came back — signal acknowledged, no typing required |
+| *left-click the tray icon* | off | You are telling it you have seen everything |
 
 Notable exclusions: `Notification` filters out `idle_prompt` and `auth_success`,
 which are informational and would cause false glows. `SubagentStop` is not wired —
 subagent completion isn't something you need to react to.
 
-Only a *transition* into a terminal clears the glow. If a terminal was already
-frontmost when Claude stopped, the glow stays up; you may well be looking
-somewhere else.
+**Focusing an app clears nothing.** An earlier version cleared the glow when you
+focused a terminal, which is wrong the moment you run more than one session: four
+Claude Code tabs in one editor are a single `Cursor.exe`, all titled `claude`, so
+the overlay cannot tell which one you are looking at. Focusing the editor to read
+tab #4 would wipe tab #1's request and you would never learn it had asked.
+
+So each session's glow clears only when that session is genuinely attended to —
+it gets a prompt, runs a tool, or ends. The glow means exactly "at least one
+session is still waiting". When you know you have seen everything, left-click the
+tray icon (or **Dismiss all** in its menu) to clear the lot at once.
 
 ## Configuration
 
@@ -235,40 +242,10 @@ Pass values on the command line:
 | `-Thickness` | `42` | Band width in device-independent pixels (scales with monitor DPI) |
 | `-FadeMs` | `180` | Fade duration on and off |
 | `-PollMs` | `150` | How often the flag file and foreground window are checked |
-| `-TerminalProcesses` | see below | Focusing any of these clears the glow |
 
 To make a change stick, edit the Startup shortcut's arguments
 (`shell:startup` → *Claude Code Glow*), or change the defaults at the top of
 `Glow.cs` and re-run `install.ps1` to rebuild.
-
-### Which apps count as "a terminal"
-
-```
-WindowsTerminal, powershell, pwsh, cmd, mintty,
-alacritty, wezterm-gui, kitty, Hyper, Tabby, WarpTerminal,
-Code, Code - Insiders, Cursor, windsurf, Kiro,
-idea64, pycharm64, webstorm64, phpstorm64, rider64,
-goland64, clion64, rubymine64, studio64,
-Claude
-```
-
-Process names, without `.exe`. To find one, focus the app and run
-`Get-Process | Where-Object MainWindowTitle | Select-Object ProcessName, MainWindowTitle`.
-
-The editors and IDEs are there because Claude Code runs *inside* them — the
-extension panel is not a terminal, so focusing the window is the only
-acknowledgement gesture available.
-
-`conhost` and `OpenConsole` are deliberately **not** in that list. They host
-consoles for every background CLI tool on the machine, not just terminals you sit
-in, so matching them risks clearing the glow when you never touched a terminal —
-there are typically dozens running at any moment. On Windows 11 a `cmd` window is
-owned by `WindowsTerminal` anyway. Add `conhost` back if you have set the legacy
-Windows Console Host as your default terminal.
-
-Matching is per-process, so for editors with integrated terminals (VS Code,
-Cursor) the glow clears whenever the app comes to the front, whether or not the
-terminal pane specifically has focus. Drop those names if that's too aggressive.
 
 ## Tests
 
@@ -315,7 +292,7 @@ Get-Content "$env:LOCALAPPDATA\claude-glow\claude-glow.log" -Tail 40
 2026-08-28 19:08:04          terminals: WindowsTerminal, powershell, pwsh, cmd, ...
 2026-08-28 19:08:05  screens 2 window(s) for -173,1080,2256,1504;0,0,1920,1080
 2026-08-28 19:08:09  glow    ON   waiting: C_code_project-alpha, D_work_beta
-2026-08-28 19:08:11  clear   focus moved to a terminal
+2026-08-29 01:15:25  tray    dismissed by click
 2026-08-28 19:08:11  glow    off
 ```
 
@@ -339,8 +316,9 @@ restarted Claude Code.
 fires on denial. It clears on the next tool call, the next turn, or as soon as
 you focus a terminal.
 
-**Glow doesn't clear when I focus my terminal.** Your terminal isn't in
-`-TerminalProcesses`. Add its process name.
+**Glow won't clear.** Some session is still waiting on you — that is the glow
+doing its job. `sessions\` lists which. Left-click the tray icon to dismiss
+everything at once.
 
 **Overlay is in the wrong place on a multi-monitor setup.** Run
 `test-overlay.ps1` and open an issue with the output — it prints the monitor
