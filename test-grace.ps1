@@ -125,6 +125,18 @@ Assert 'clears once dealt with'             ([Math]::Abs((Get-Warmth) - $base) -
 Stop-Process -Id $p.Id -Force
 
 Write-Host ''
+Write-Host '=== E. a finished turn stays silent while you are looking at Claude ==='
+$p = Start-Overlay -Hosts $fg          # frontmost counts as a Claude host
+$base = Get-Warmth
+New-Item -ItemType File -Path (Join-Path $sess 'sess-read.done') -Force | Out-Null
+Start-Sleep -Seconds 4
+Assert 'no glow at all while focused'   (((Get-Warmth) - $base) -lt 8)
+Start-Sleep -Seconds 7
+Assert 'still none once it is spent'    (((Get-Warmth) - $base) -lt 8)
+Assert 'and it does not linger'         (-not (Test-Path (Join-Path $sess 'sess-read.done')))
+Stop-Process -Id $p.Id -Force
+
+Write-Host ''
 Write-Host '=== C. four tabs: #1 waits while you work in the same editor ==='
 $p = Start-Overlay -Hosts $fg
 $base = Get-Warmth

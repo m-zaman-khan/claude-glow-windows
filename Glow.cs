@@ -404,7 +404,8 @@ static class Glow
         // The manual flag is a deliberate test, so it lights up at once.
         try { if (File.Exists(_flagPath)) return true; } catch { }
 
-        int grace = IsHostFocused() ? _graceFocusedMs : _graceMs;
+        bool focused = IsHostFocused();
+        int grace = focused ? _graceFocusedMs : _graceMs;
         DateTime now = DateTime.UtcNow;
         bool wanted = false;
         List<string> spent = null;
@@ -415,13 +416,19 @@ static class Glow
                 // The launcher writes the file the moment the session starts
                 // waiting, so its timestamp is how long it has been waiting.
                 try { age = (now - File.GetLastWriteTimeUtc(f)).TotalMilliseconds; } catch { continue; }
-                if (age < grace) continue;
-
                 if (!f.EndsWith(".done", StringComparison.OrdinalIgnoreCase)) {
-                    wanted = true;              // blocked: holds the screen
+                    // Blocked: holds the screen, once it has waited out the grace.
+                    if (age >= grace) wanted = true;
                     continue;
                 }
-                if (age < grace + _doneTtlMs) { wanted = true; continue; }
+
+                // Finished turns never glow while you are looking at Claude - you
+                // can see the answer arrive. They still age out on the unfocused
+                // clock so they do not queue up and fire the moment you switch
+                // away from something you already read.
+                if (age < _graceMs) continue;
+                if (!focused && age < _graceMs + _doneTtlMs) { wanted = true; continue; }
+                if (age < _graceMs + _doneTtlMs) continue;   // focused: silent, not yet spent
 
                 // A finished turn you did not come back for. Drop it, or an idle
                 // tab would keep the directory non-empty forever.

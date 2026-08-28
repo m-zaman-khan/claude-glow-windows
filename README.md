@@ -213,6 +213,11 @@ That distinction is what stops an idle tab holding the screen hostage. A session
 you finished with twenty minutes ago is not asking for anything, so it stops
 glowing; a permission prompt genuinely is, so it does not.
 
+A finished turn also never glows at all while a Claude window is frontmost — you
+can watch the answer arrive, so there is nothing to signal. It expires quietly in
+the background rather than queueing up to fire the moment you switch away from
+something you have already read.
+
 | Event | Glow | Why |
 | --- | --- | --- |
 | `Stop` | finished | Claude finished its turn — worth a glance, not a standing demand |
