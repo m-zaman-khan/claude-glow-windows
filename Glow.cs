@@ -128,6 +128,10 @@ static class Glow
     // one you are reading.
     static int _graceMs        = 3000;
     static int _graceFocusedMs = 90000;
+    // How long a finished turn is worth showing. It is an FYI, not a demand:
+    // once it has caught your eye it is spent, and an idle tab must not hold the
+    // screen. Blocked sessions ignore this and stay until they are dealt with.
+    static int _doneTtlMs      = 5000;
     static readonly HashSet<string> _hosts =
         new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
             "WindowsTerminal", "powershell", "pwsh", "cmd", "mintty", "alacritty",
@@ -262,6 +266,7 @@ static class Glow
                     case "pollms":    _pollMs = Math.Max(30, int.Parse(v, CultureInfo.InvariantCulture)); i++; break;
                     case "gracems":        _graceMs = Math.Max(0, int.Parse(v, CultureInfo.InvariantCulture)); i++; break;
                     case "gracefocusedms": _graceFocusedMs = Math.Max(0, int.Parse(v, CultureInfo.InvariantCulture)); i++; break;
+                    case "donettlms":      _doneTtlMs = Math.Max(0, int.Parse(v, CultureInfo.InvariantCulture)); i++; break;
                     case "hosts":
                         _hosts.Clear();
                         foreach (string t in v.Split(',')) { string n = t.Trim(); if (n.Length > 0) _hosts.Add(n); }
@@ -400,15 +405,33 @@ static class Glow
         try { if (File.Exists(_flagPath)) return true; } catch { }
 
         int grace = IsHostFocused() ? _graceFocusedMs : _graceMs;
-        DateTime cutoff = DateTime.UtcNow.AddMilliseconds(-grace);
+        DateTime now = DateTime.UtcNow;
+        bool wanted = false;
+        List<string> spent = null;
+
         try {
             foreach (string f in Directory.EnumerateFiles(_sessionDir)) {
+                double age;
                 // The launcher writes the file the moment the session starts
                 // waiting, so its timestamp is how long it has been waiting.
-                try { if (File.GetLastWriteTimeUtc(f) <= cutoff) return true; } catch { }
+                try { age = (now - File.GetLastWriteTimeUtc(f)).TotalMilliseconds; } catch { continue; }
+                if (age < grace) continue;
+
+                if (!f.EndsWith(".done", StringComparison.OrdinalIgnoreCase)) {
+                    wanted = true;              // blocked: holds the screen
+                    continue;
+                }
+                if (age < grace + _doneTtlMs) { wanted = true; continue; }
+
+                // A finished turn you did not come back for. Drop it, or an idle
+                // tab would keep the directory non-empty forever.
+                if (spent == null) spent = new List<string>();
+                spent.Add(f);
             }
         } catch { }
-        return false;
+
+        if (spent != null) foreach (string f in spent) { try { File.Delete(f); } catch { } }
+        return wanted;
     }
 
     static void ClearFlags()
@@ -430,7 +453,12 @@ static class Glow
                 string[] f = Directory.GetFiles(_sessionDir);
                 if (f.Length > 0) {
                     string[] names = new string[f.Length];
-                    for (int i = 0; i < f.Length; i++) names[i] = Path.GetFileName(f[i]);
+                    for (int i = 0; i < f.Length; i++) {
+                        string n = Path.GetFileName(f[i]);
+                        names[i] = n.EndsWith(".done", StringComparison.OrdinalIgnoreCase)
+                            ? Path.GetFileNameWithoutExtension(n) + " (answer ready)"
+                            : n + " (blocked)";
+                    }
                     who = string.Join(", ", names);
                 }
             } catch { }

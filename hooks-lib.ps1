@@ -74,8 +74,13 @@ rem  Deep trees can exceed the 255-char filename limit; the tail is the
 rem  distinctive part of a path anyway.
 set "key=!key:~-120!"
 if not exist "%root%sessions" mkdir "%root%sessions" 2>nul
-if /i "%~1"=="on"  type nul>"%root%sessions\!key!"
-if /i "%~1"=="off" del /q /f "%root%sessions\!key!" 2>nul
+rem  Two kinds of waiting. "on" means Claude is blocked and cannot continue, so
+rem  it stays until you deal with it. "done" means the answer is simply ready -
+rem  worth a glance, not worth holding the screen hostage - and the overlay
+rem  expires it. "off" clears both.
+if /i "%~1"=="on"   type nul>"%root%sessions\!key!"
+if /i "%~1"=="done" type nul>"%root%sessions\!key!.done"
+if /i "%~1"=="off"  del /q /f "%root%sessions\!key!" "%root%sessions\!key!.done" 2>nul
 exit /b 0
 '@ -replace "`r?`n", "`r`n"
 
@@ -91,8 +96,9 @@ key=$CLAUDE_CODE_SESSION_ID
 key=$(printf '%s' "$key" | tr '/\\ :*?"<>|' '__________' | tail -c 120)
 mkdir -p "$root/sessions" 2>/dev/null
 case "$1" in
-  off) rm -f "$root/sessions/$key" ;;
-  *)   : > "$root/sessions/$key" ;;
+  off)  rm -f "$root/sessions/$key" "$root/sessions/$key.done" ;;
+  done) : > "$root/sessions/$key.done" ;;
+  *)    : > "$root/sessions/$key" ;;
 esac
 exit 0
 '@ -replace "`r?`n", "`n"
@@ -178,10 +184,14 @@ function Get-GlowHookPair {
     }
 
     return @{
-        On  = [ordered] @{ type = 'command'; command = $exe
-                           args = @($pre + 'on');  async = $true; timeout = 10 }
-        Off = [ordered] @{ type = 'command'; command = $exe
-                           args = @($pre + 'off'); async = $true; timeout = 10 }
+        # Blocked: needs you before Claude can continue.
+        On   = [ordered] @{ type = 'command'; command = $exe
+                            args = @($pre + 'on');   async = $true; timeout = 10 }
+        # Finished: the answer is ready. A glance, not a standing demand.
+        Done = [ordered] @{ type = 'command'; command = $exe
+                            args = @($pre + 'done'); async = $true; timeout = 10 }
+        Off  = [ordered] @{ type = 'command'; command = $exe
+                            args = @($pre + 'off');  async = $true; timeout = 10 }
     }
 }
 
@@ -198,11 +208,15 @@ function Get-GlowWiring {
 
     $pair = Get-GlowHookPair -LauncherPath $LauncherPath -ShExe $ShExe
     $on   = $pair.On
+    $done = $pair.Done
     $off  = $pair.Off
 
     return @(
-        # Glow on: Claude is blocked on you.
-        [pscustomobject] @{ Event = 'Stop';         Matcher = $null; Hook = $on }
+        # Finished its turn: your answer is ready, but nothing is blocked.
+        [pscustomobject] @{ Event = 'Stop';         Matcher = $null; Hook = $done }
+
+        # Genuinely blocked - Claude cannot continue without you.
+
         [pscustomobject] @{ Event = 'Notification'
                             Matcher = 'permission_prompt|elicitation_dialog|elicitation_url_dialog'
                             Hook = $on }

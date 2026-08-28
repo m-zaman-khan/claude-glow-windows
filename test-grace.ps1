@@ -66,7 +66,7 @@ if (-not $fg) { Write-Host 'FAIL no foreground window to test against' -Foregrou
 Write-Host "foreground during this run: $fg"
 
 function Start-Overlay {
-    # 2s / 8s instead of 3s / 90s so the test finishes in under a minute.
+    # 2s / 8s / 3s instead of 3s / 90s / 5s so the test finishes quickly.
     param([string] $Hosts)
     Get-Content (Join-Path $state 'pid') -ErrorAction SilentlyContinue |
         ForEach-Object { Stop-Process -Id $_ -Force -ErrorAction SilentlyContinue }
@@ -74,7 +74,7 @@ function Start-Overlay {
     Get-ChildItem $sess -File -ErrorAction SilentlyContinue | Remove-Item -Force
     Remove-Item (Join-Path $state 'glow') -Force -ErrorAction SilentlyContinue
     $p = Start-Process $exe -PassThru -WindowStyle Hidden `
-         -ArgumentList '-GraceMs', '2000', '-GraceFocusedMs', '8000', '-Hosts', $Hosts
+         -ArgumentList '-GraceMs', '2000', '-GraceFocusedMs', '8000', '-DoneTtlMs', '3000', '-Hosts', $Hosts
     Start-Sleep -Seconds 3
     return $p
 }
@@ -83,7 +83,7 @@ Write-Host ''
 Write-Host '=== A. a Claude window is frontmost: you are reading, so stay quiet ==='
 $p = Start-Overlay -Hosts $fg          # frontmost counts as a Claude host
 $base = Get-Warmth
-New-Item -ItemType File -Path (Join-Path $sess 'sess-reading') -Force | Out-Null
+New-Item -ItemType File -Path (Join-Path $sess 'sess-reading') -Force | Out-Null   # blocked marker
 Start-Sleep -Seconds 4
 Assert 'quiet while you read (4s < 8s focused grace)' (((Get-Warmth) - $base) -lt 8)
 Start-Sleep -Seconds 7
@@ -100,6 +100,28 @@ Assert 'lights up quickly (4s > 2s unfocused grace)' (((Get-Warmth) - $base) -gt
 Get-ChildItem $sess -File | Remove-Item -Force
 Start-Sleep -Seconds 2
 Assert 'and clears once that session is answered' ([Math]::Abs((Get-Warmth) - $base) -lt 6)
+Stop-Process -Id $p.Id -Force
+
+Write-Host ''
+Write-Host '=== D. finished turn expires; a block does not ==='
+$p = Start-Overlay -Hosts 'no-such-process-exists'   # 2s grace, 3s done ttl
+$base = Get-Warmth
+New-Item -ItemType File -Path (Join-Path $sess 'sess-x.done') -Force | Out-Null
+Start-Sleep -Seconds 3
+Assert 'answer-ready glows'                 (((Get-Warmth) - $base) -gt 8)
+Start-Sleep -Seconds 5
+Assert 'and expires on its own'             (((Get-Warmth) - $base) -lt 8)
+Assert 'the spent marker is cleaned up'     (-not (Test-Path (Join-Path $sess 'sess-x.done')))
+
+New-Item -ItemType File -Path (Join-Path $sess 'sess-y') -Force | Out-Null
+Start-Sleep -Seconds 3
+Assert 'a block glows'                      (((Get-Warmth) - $base) -gt 8)
+Start-Sleep -Seconds 6
+Assert 'and does NOT expire'                (((Get-Warmth) - $base) -gt 8)
+Assert 'its marker survives'                (Test-Path (Join-Path $sess 'sess-y'))
+Get-ChildItem $sess -File | Remove-Item -Force
+Start-Sleep -Seconds 2
+Assert 'clears once dealt with'             ([Math]::Abs((Get-Warmth) - $base) -lt 6)
 Stop-Process -Id $p.Id -Force
 
 Write-Host ''

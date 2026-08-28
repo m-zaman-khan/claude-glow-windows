@@ -54,6 +54,18 @@ Assert 'exec form, not shell form'      ($null -ne @(@($s.hooks.Stop)[0]['hooks'
 Assert 'launcher path passed as argv, so its space needs no quoting' (
     @(@(@($s.hooks.Stop)[0]['hooks'])[0]['args']) -contains $launcher)
 
+Write-Host 'finished vs blocked'
+# Stop means "your answer is ready", not "Claude is blocked" - an idle tab must
+# not hold the screen, while a real block must.
+$stopHook = @(@($s.hooks.Stop)[0]['hooks'])[0]
+$askHook  = @(@($s.hooks.PreToolUse)[0]['hooks'])[0]
+$notifHook= @(@($s.hooks.Notification)[0]['hooks'])[0]
+$offHook  = @(@($s.hooks.SessionEnd)[0]['hooks'])[0]
+Assert 'Stop marks the turn finished'        (@($stopHook['args'])[-1] -eq 'done')
+Assert 'AskUserQuestion marks it blocked'    (@($askHook['args'])[-1]  -eq 'on')
+Assert 'permission prompts mark it blocked'  (@($notifHook['args'])[-1] -eq 'on')
+Assert 'SessionEnd clears'                   (@($offHook['args'])[-1]  -eq 'off')
+
 Write-Host 'idempotent'
 $twice = Roundtrip (Merge-GlowHook -Settings $s -LauncherPath $launcher)
 Assert 're-running adds nothing' ((Count-GlowHook $twice) -eq $wiringCount)
@@ -91,11 +103,14 @@ Assert 'top-level keys survive'     ($clean['model'] -eq 'opus')
 Write-Host 'wsl wiring'
 $wslScript = '/mnt/c/Users/test user/AppData/Local/claude-glow/glow.sh'
 $w = Roundtrip (Merge-GlowHook -Settings ([ordered] @{}) -LauncherPath $wslScript -ShExe '/bin/sh')
-$wslOn  = @(@($w.hooks.Stop)[0]['hooks'])[0]
-$wslOff = @(@($w.hooks.SessionEnd)[0]['hooks'])[0]
-Assert 'runs the distro sh'            ($wslOn['command'] -eq '/bin/sh')
-Assert 'on passes the script and on'   (@($wslOn['args'])[0] -eq $wslScript -and @($wslOn['args'])[1] -eq 'on')
-Assert 'off passes off'                (@($wslOff['args'])[1] -eq 'off')
+$wslDone = @(@($w.hooks.Stop)[0]['hooks'])[0]
+$wslOn   = @(@($w.hooks.PreToolUse)[0]['hooks'])[0]
+$wslOff  = @(@($w.hooks.SessionEnd)[0]['hooks'])[0]
+Assert 'runs the distro sh'              ($wslDone['command'] -eq '/bin/sh')
+Assert 'passes the script path first'    (@($wslDone['args'])[0] -eq $wslScript)
+Assert 'Stop passes done'                (@($wslDone['args'])[1] -eq 'done')
+Assert 'a block passes on'               (@($wslOn['args'])[1]   -eq 'on')
+Assert 'off passes off'                  (@($wslOff['args'])[1]  -eq 'off')
 Assert 'recognised as ours'            ((Count-GlowHook $w) -eq $wiringCount)
 Assert 'uninstall strips wsl entries'  ((Count-GlowHook (Roundtrip (Remove-GlowHook -Settings $w))) -eq 0)
 
@@ -228,6 +243,12 @@ Get-ChildItem -LiteralPath $sessions -File -EA SilentlyContinue | Remove-Item -F
 Invoke-Session 'sess-aaa' 'on'
 Invoke-Session 'sess-bbb' 'on'
 Assert 'two sessions in one project get two slots' ((Get-SessionCount) -eq 2)
+Invoke-Session 'sess-ccc' 'done'
+Assert 'a finished turn is marked separately' (
+    Test-Path (Join-Path $sessions 'sess-ccc.done'))
+Invoke-Session 'sess-ccc' 'off'
+Assert 'off clears the finished marker too' (
+    -not (Test-Path (Join-Path $sessions 'sess-ccc.done')))
 Assert 'keyed on the session id, not the project'  (
     @(Get-ChildItem -LiteralPath $sessions -File).Name -contains 'sess-aaa')
 

@@ -202,11 +202,22 @@ Claude Code has several hooks that *sound* like "the user needs to do something"
 but fire for unrelated reasons too. The wiring is narrowed to the events that
 actually require input:
 
+There are two kinds of waiting, and they are not the same thing:
+
+| | Meaning | How long it glows |
+| --- | --- | --- |
+| **Finished** | Your answer is ready. Nothing is blocked. | `-DoneTtlMs`, default **5s**, then fades on its own |
+| **Blocked** | Claude cannot continue without you | Until you deal with it |
+
+That distinction is what stops an idle tab holding the screen hostage. A session
+you finished with twenty minutes ago is not asking for anything, so it stops
+glowing; a permission prompt genuinely is, so it does not.
+
 | Event | Glow | Why |
 | --- | --- | --- |
-| `Stop` | on | Claude finished its turn and is waiting for your next prompt |
-| `Notification` (`permission_prompt`, `elicitation_dialog`, `elicitation_url_dialog`) | on | Claude wants a tool permission, or an MCP server is asking you something |
-| `PreToolUse` (`AskUserQuestion`) | on | Claude is waiting on your selection |
+| `Stop` | finished | Claude finished its turn — worth a glance, not a standing demand |
+| `Notification` (`permission_prompt`, `elicitation_dialog`, `elicitation_url_dialog`) | blocked | Claude wants a tool permission, or an MCP server is asking you something |
+| `PreToolUse` (`AskUserQuestion`) | blocked | Claude is waiting on your selection |
 | `UserPromptSubmit` | off | You sent a prompt — Claude is working again |
 | `PostToolUse` | off | A tool finished; covers the "you approved a permission" case, since no hook fires at the approve-click moment |
 | `SessionEnd` | off | Session closed |
@@ -258,6 +269,7 @@ Pass values on the command line:
 | `-PollMs` | `150` | How often the flag file and foreground window are checked |
 | `-GraceMs` | `3000` | Wait before glowing when another app is frontmost |
 | `-GraceFocusedMs` | `90000` | Wait before glowing when a Claude host window is frontmost |
+| `-DoneTtlMs` | `5000` | How long a finished turn glows before fading by itself |
 | `-Hosts` | terminals, VS Code, Cursor, JetBrains, Claude | Process names treated as Claude host windows |
 
 To make a change stick, edit the Startup shortcut's arguments
