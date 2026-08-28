@@ -34,7 +34,7 @@ $glowSource   = Join-Path $root 'Glow.cs'
 $stateDir     = Join-Path $env:LOCALAPPDATA 'claude-glow'
 $glowExe      = Join-Path $stateDir 'Glow.exe'
 $flagPath     = Join-Path $stateDir 'glow'
-$settingsPath = Join-Path $env:USERPROFILE '.claude\settings.json'
+$settingsPath = Get-GlowSettingsPath
 $shortcutPath = Join-Path ([Environment]::GetFolderPath('Startup')) 'Claude Code Glow.lnk'
 
 if (-not (Test-Path -LiteralPath $glowSource)) {
@@ -69,7 +69,7 @@ so a missing one usually means .NET Framework 4.x is disabled or damaged.
 Re-run with -Verbose to see the compiler output.
 "@
 }
-Write-Host "Overlay:  Glow.exe (~30 MB) - compiled to $runTarget\"
+Write-Host "Overlay:  Glow.exe (~30 MB) - compiled to $runTarget"
 
 # --- 0. Launcher scripts ---------------------------------------------------
 # The hooks call these rather than writing the flag inline, so each session gets

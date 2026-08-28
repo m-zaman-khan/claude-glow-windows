@@ -16,7 +16,7 @@ $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 
 $stateDir     = Join-Path $env:LOCALAPPDATA 'claude-glow'
 $pidPath      = Join-Path $stateDir 'pid'
-$settingsPath = Join-Path $env:USERPROFILE '.claude\settings.json'
+$settingsPath = Get-GlowSettingsPath
 $shortcutPath = Join-Path ([Environment]::GetFolderPath('Startup')) 'Claude Code Glow.lnk'
 
 # --- Stop the overlay ------------------------------------------------------

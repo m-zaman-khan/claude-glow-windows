@@ -355,6 +355,23 @@ function Remove-GlowHook {
     return $Settings
 }
 
+function Get-GlowSettingsPath {
+    <#
+      Where Claude Code actually keeps user settings. CLAUDE_CONFIG_DIR moves the
+      whole .claude directory, and someone running more than one configuration
+      will have it set - writing to ~/.claude regardless means the hooks land
+      somewhere Claude Code never reads and the glow silently never fires.
+    #>
+    $root = $env:CLAUDE_CONFIG_DIR
+    if ([string]::IsNullOrWhiteSpace($root)) {
+        $root = [System.IO.Path]::Combine($env:USERPROFILE, '.claude')
+    }
+    # [IO.Path]::Combine, not Join-Path: Join-Path validates that the drive
+    # exists, so a config dir on a disconnected network drive would abort the
+    # install with a DriveNotFound rather than a useful message.
+    return [System.IO.Path]::Combine($root.Trim(), 'settings.json')
+}
+
 function Read-GlowSettings {
     param([Parameter(Mandatory)] [string] $Path)
     if (-not (Test-Path -LiteralPath $Path)) { return [ordered] @{} }

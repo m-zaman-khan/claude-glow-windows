@@ -99,6 +99,27 @@ Assert 'off passes off'                (@($wslOff['args'])[1] -eq 'off')
 Assert 'recognised as ours'            ((Count-GlowHook $w) -eq $wiringCount)
 Assert 'uninstall strips wsl entries'  ((Count-GlowHook (Roundtrip (Remove-GlowHook -Settings $w))) -eq 0)
 
+Write-Host 'settings path resolution'
+# Claude Code honours CLAUDE_CONFIG_DIR. Ignoring it writes the hooks somewhere
+# Claude Code never reads, and the glow silently never fires - which is exactly
+# what happened on the first real install.
+$savedCfg = $env:CLAUDE_CONFIG_DIR
+try {
+    Remove-Item Env:\CLAUDE_CONFIG_DIR -ErrorAction SilentlyContinue
+    Assert 'defaults to ~/.claude' (
+        (Get-GlowSettingsPath) -eq [System.IO.Path]::Combine($env:USERPROFILE, '.claude\settings.json'))
+    # A drive that does not exist on this machine: the resolver must not care.
+    $env:CLAUDE_CONFIG_DIR = 'Q:\alt\.claude-alt'
+    Assert 'follows CLAUDE_CONFIG_DIR' (
+        (Get-GlowSettingsPath) -eq 'Q:\alt\.claude-alt\settings.json')
+    $env:CLAUDE_CONFIG_DIR = '   '
+    Assert 'blank CLAUDE_CONFIG_DIR falls back' (
+        (Get-GlowSettingsPath) -eq [System.IO.Path]::Combine($env:USERPROFILE, '.claude\settings.json'))
+} finally {
+    if ($null -eq $savedCfg) { Remove-Item Env:\CLAUDE_CONFIG_DIR -ErrorAction SilentlyContinue }
+    else { $env:CLAUDE_CONFIG_DIR = $savedCfg }
+}
+
 Write-Host 'settings file encoding'
 $tmp = Join-Path $env:TEMP "claude-glow-bom-$PID.json"
 Write-GlowSettings -Settings (Merge-GlowHook -Settings ([ordered] @{ model = 'opus' }) -LauncherPath $launcher) -Path $tmp
