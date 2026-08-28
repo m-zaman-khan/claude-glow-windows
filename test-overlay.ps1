@@ -106,9 +106,13 @@ foreach ($f in $found) {
 # is drawn. Only reading pixels back off the desktop catches that.
 Add-Type -AssemblyName System.Drawing
 function Get-EdgeSample {
+    param([ValidateSet('Top','Bottom')] [string] $Edge = 'Top')
     $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
     $w = [Math]::Min(400, $b.Width); $h = 24
-    $x = $b.X + [int](($b.Width - $w) / 2); $y = $b.Y
+    $x = $b.X + [int](($b.Width - $w) / 2)
+    # The bottom band shares space with the taskbar, which is also topmost. Only
+    # sampling the top edge is how that went unnoticed.
+    $y = if ($Edge -eq 'Top') { $b.Y } else { $b.Y + $b.Height - $h }
     $bmp = New-Object System.Drawing.Bitmap $w, $h
     $g = [System.Drawing.Graphics]::FromImage($bmp)
     $g.CopyFromScreen($x, $y, 0, 0, (New-Object System.Drawing.Size($w, $h)))
@@ -144,6 +148,24 @@ Write-Host ''
 # depend on what the wallpaper happens to be behind the band.
 Assert 'glow is actually visible on screen' (($during.Warmth - $before.Warmth) -gt 8)
 Assert 'glow leaves no residue when cleared' ([Math]::Abs($after.Warmth - $before.Warmth) -lt 6)
+
+# The bottom edge specifically: the taskbar is WS_EX_TOPMOST too, and it will
+# sit above these strips unless the overlay re-asserts topmost.
+$bBefore = Get-EdgeSample -Edge Bottom
+New-Item -ItemType File -Path $flag -Force | Out-Null
+Start-Sleep -Seconds 2
+$bDuring = Get-EdgeSample -Edge Bottom
+Remove-Item $flag -Force -ErrorAction SilentlyContinue
+Start-Sleep -Seconds 2
+$bAfter = Get-EdgeSample -Edge Bottom
+Write-Host ''
+Write-Host ('bottom edge       off: warmth {0,7:N1}' -f $bBefore.Warmth)
+Write-Host ('                   on: warmth {0,7:N1}' -f $bDuring.Warmth)
+Write-Host ('              cleared: warmth {0,7:N1}' -f $bAfter.Warmth)
+Write-Host ''
+Assert 'bottom band is visible, not hidden behind the taskbar' (
+    ($bDuring.Warmth - $bBefore.Warmth) -gt 8)
+Assert 'bottom band clears too' ([Math]::Abs($bAfter.Warmth - $bBefore.Warmth) -lt 6)
 
 # Two concurrent sessions. The bug this guards: one session finishing a tool
 # call used to delete the single shared flag and drop the other session's

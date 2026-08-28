@@ -72,6 +72,7 @@ static class Glow
     [DllImport("user32.dll")] static extern IntPtr LoadCursor(IntPtr h, int c);
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
     [DllImport("user32.dll")] static extern IntPtr SetTimer(IntPtr h, IntPtr id, uint ms, IntPtr proc);
     [DllImport("user32.dll")] static extern bool KillTimer(IntPtr h, IntPtr id);
     [DllImport("user32.dll")] static extern IntPtr CreatePopupMenu();
@@ -107,6 +108,8 @@ static class Glow
     const uint NIM_ADD = 0, NIM_DELETE = 2;
     const uint NIF_MESSAGE = 0x01, NIF_ICON = 0x02, NIF_TIP = 0x04;
     const int PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+    static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
+    const uint SWP_NOSIZE = 0x0001, SWP_NOMOVE = 0x0002, SWP_NOACTIVATE = 0x0010;
     static readonly IntPtr ID_POLL = (IntPtr)1, ID_FADE = (IntPtr)2;
     const uint CMD_TEST = 100, CMD_PAUSE = 101, CMD_LOG = 102, CMD_EXIT = 103;
 
@@ -157,6 +160,15 @@ static class Glow
             bf.Op = 0; bf.Flags = 0; bf.Alpha = alpha; bf.Format = 1;   // AC_SRC_ALPHA
             UpdateLayeredWindow(Hwnd, screen, ref dst, ref size, MemDC, ref src, 0, ref bf, ULW_ALPHA);
             ReleaseDC(IntPtr.Zero, screen);
+        }
+
+        public void Raise()
+        {
+            // The taskbar is WS_EX_TOPMOST too, and among topmost windows the
+            // order is by who was raised last. These strips are NOACTIVATE and
+            // never activate, so the taskbar sits above them and swallows the
+            // bottom band entirely. Re-asserting topmost puts us back on top.
+            SetWindowPos(Hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
 
         public void Dispose()
@@ -303,7 +315,7 @@ static class Glow
             }, IntPtr.Zero);
 
         byte a = (byte)_alpha;
-        foreach (Strip s in _strips) s.Push(a);
+        foreach (Strip s in _strips) { s.Push(a); s.Raise(); }
         Log(string.Format(CultureInfo.InvariantCulture,
             "screens {0} monitor(s), {1} strips for {2}", monitors, _strips.Count, sig));
     }
@@ -398,6 +410,7 @@ static class Glow
         } else {
             Log("glow    off");
         }
+        if (on) { foreach (Strip st in _strips) st.Raise(); }
         _targetAlpha = on ? 255 : 0;
         SetTimer(_owner, ID_FADE, 16, IntPtr.Zero);
     }
@@ -449,7 +462,12 @@ static class Glow
     {
         try {
             // Monitors are hotplugged about once a day, not seven times a second.
-            if ((_tick++ % 13) == 0) SyncStrips();
+            if ((_tick % 13) == 0) SyncStrips();
+            // Anything that raises itself topmost later - the taskbar
+            // reappearing, another overlay - would otherwise cover the bands
+            // until the next on/off cycle.
+            if (_glowOn && (_tick % 13) == 6) { foreach (Strip st in _strips) st.Raise(); }
+            _tick++;
 
             bool want = GlowWanted();
             if (want && FocusMovedToTerminal()) {

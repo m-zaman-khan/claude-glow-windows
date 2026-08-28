@@ -106,15 +106,19 @@ Write-Host 'settings path resolution'
 $savedCfg = $env:CLAUDE_CONFIG_DIR
 try {
     Remove-Item Env:\CLAUDE_CONFIG_DIR -ErrorAction SilentlyContinue
-    Assert 'defaults to ~/.claude' (
-        (Get-GlowSettingsPath) -eq [System.IO.Path]::Combine($env:USERPROFILE, '.claude\settings.json'))
+    $default = [System.IO.Path]::Combine($env:USERPROFILE, '.claude\settings.json')
+    Assert 'unset gives just the default' (
+        (@(Get-GlowSettingsPath).Count -eq 1) -and (@(Get-GlowSettingsPath)[0] -eq $default))
     # A drive that does not exist on this machine: the resolver must not care.
     $env:CLAUDE_CONFIG_DIR = 'Q:\alt\.claude-alt'
-    Assert 'follows CLAUDE_CONFIG_DIR' (
-        (Get-GlowSettingsPath) -eq 'Q:\alt\.claude-alt\settings.json')
+    $both = @(Get-GlowSettingsPath)
+    Assert 'set gives BOTH, so an IDE extension on the default is wired too' ($both.Count -eq 2)
+    Assert '  default first'          ($both[0] -eq $default)
+    Assert '  CLAUDE_CONFIG_DIR next' ($both[1] -eq 'Q:\alt\.claude-alt\settings.json')
+    $env:CLAUDE_CONFIG_DIR = [System.IO.Path]::Combine($env:USERPROFILE, '.claude')
+    Assert 'pointing at the default is not duplicated' (@(Get-GlowSettingsPath).Count -eq 1)
     $env:CLAUDE_CONFIG_DIR = '   '
-    Assert 'blank CLAUDE_CONFIG_DIR falls back' (
-        (Get-GlowSettingsPath) -eq [System.IO.Path]::Combine($env:USERPROFILE, '.claude\settings.json'))
+    Assert 'blank falls back to the default alone' (@(Get-GlowSettingsPath).Count -eq 1)
 } finally {
     if ($null -eq $savedCfg) { Remove-Item Env:\CLAUDE_CONFIG_DIR -ErrorAction SilentlyContinue }
     else { $env:CLAUDE_CONFIG_DIR = $savedCfg }

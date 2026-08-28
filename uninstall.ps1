@@ -16,7 +16,7 @@ $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 
 $stateDir     = Join-Path $env:LOCALAPPDATA 'claude-glow'
 $pidPath      = Join-Path $stateDir 'pid'
-$settingsPath = Get-GlowSettingsPath
+$settingsPaths = @(Get-GlowSettingsPath)
 $shortcutPath = Join-Path ([Environment]::GetFolderPath('Startup')) 'Claude Code Glow.lnk'
 
 # --- Stop the overlay ------------------------------------------------------
@@ -38,15 +38,15 @@ if (Test-Path -LiteralPath $shortcutPath) {
 }
 
 # --- Hooks -----------------------------------------------------------------
-if (Test-Path -LiteralPath $settingsPath) {
+foreach ($settingsPath in $settingsPaths) {
+    if (-not (Test-Path -LiteralPath $settingsPath)) { continue }
     $backup = "$settingsPath.claude-glow-backup-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
     Copy-Item -LiteralPath $settingsPath -Destination $backup
-    Write-Host "Backed up settings to $backup"
 
     $settings = Read-GlowSettings -Path $settingsPath
     $settings = Remove-GlowHook -Settings $settings
     Write-GlowSettings -Settings $settings -Path $settingsPath
-    Write-Host 'Unwired hooks.'
+    Write-Host "Unwired hooks from $settingsPath"
 }
 
 # --- WSL hooks -------------------------------------------------------------

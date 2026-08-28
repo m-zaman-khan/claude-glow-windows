@@ -293,19 +293,25 @@ function Remove-GlowHook {
 
 function Get-GlowSettingsPath {
     <#
-      Where Claude Code actually keeps user settings. CLAUDE_CONFIG_DIR moves the
-      whole .claude directory, and someone running more than one configuration
-      will have it set - writing to ~/.claude regardless means the hooks land
-      somewhere Claude Code never reads and the glow silently never fires.
+      Every user-settings file Claude Code might read on this machine.
+
+      CLAUDE_CONFIG_DIR moves the whole .claude directory, but it is set
+      per-process: a terminal launched with it points somewhere else, while the
+      VS Code / Cursor extension started from the Start menu still reads the
+      default ~/.claude. Wiring only one of them leaves the other firing hooks
+      that do nothing - or none at all - so return both and let the caller
+      install into each.
     #>
-    $root = $env:CLAUDE_CONFIG_DIR
-    if ([string]::IsNullOrWhiteSpace($root)) {
-        $root = [System.IO.Path]::Combine($env:USERPROFILE, '.claude')
-    }
     # [IO.Path]::Combine, not Join-Path: Join-Path validates that the drive
     # exists, so a config dir on a disconnected network drive would abort the
     # install with a DriveNotFound rather than a useful message.
-    return [System.IO.Path]::Combine($root.Trim(), 'settings.json')
+    $paths = @([System.IO.Path]::Combine($env:USERPROFILE, '.claude', 'settings.json'))
+    $alt = $env:CLAUDE_CONFIG_DIR
+    if (-not [string]::IsNullOrWhiteSpace($alt)) {
+        $altPath = [System.IO.Path]::Combine($alt.Trim(), 'settings.json')
+        if ($altPath -ne $paths[0]) { $paths += $altPath }
+    }
+    return $paths
 }
 
 function Read-GlowSettings {

@@ -34,7 +34,7 @@ $glowSource   = Join-Path $root 'Glow.cs'
 $stateDir     = Join-Path $env:LOCALAPPDATA 'claude-glow'
 $glowExe      = Join-Path $stateDir 'Glow.exe'
 $flagPath     = Join-Path $stateDir 'glow'
-$settingsPath = Get-GlowSettingsPath
+$settingsPaths = @(Get-GlowSettingsPath)
 $shortcutPath = Join-Path ([Environment]::GetFolderPath('Startup')) 'Claude Code Glow.lnk'
 
 if (-not (Test-Path -LiteralPath $glowSource)) {
@@ -79,16 +79,20 @@ $winLauncher = $launcher.Cmd
 Write-Host 'Launcher: glow.cmd (per session, ~20ms)'
 
 # --- 1. Hooks --------------------------------------------------------------
-if (Test-Path -LiteralPath $settingsPath) {
-    $backup = "$settingsPath.claude-glow-backup-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
-    Copy-Item -LiteralPath $settingsPath -Destination $backup
-    Write-Host "Backed up settings to $backup"
+# Every settings file Claude Code might read on this machine: the default one,
+# which the VS Code / Cursor extension uses, and CLAUDE_CONFIG_DIR's when a
+# terminal is launched pointing somewhere else. Wiring only one leaves the
+# other's sessions with no glow.
+foreach ($settingsPath in $settingsPaths) {
+    if (Test-Path -LiteralPath $settingsPath) {
+        $backup = "$settingsPath.claude-glow-backup-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
+        Copy-Item -LiteralPath $settingsPath -Destination $backup
+    }
+    $settings = Read-GlowSettings -Path $settingsPath
+    $settings = Merge-GlowHook -Settings $settings -LauncherPath $winLauncher
+    Write-GlowSettings -Settings $settings -Path $settingsPath
+    Write-Host "Wired hooks into $settingsPath"
 }
-
-$settings = Read-GlowSettings -Path $settingsPath
-$settings = Merge-GlowHook -Settings $settings -LauncherPath $winLauncher
-Write-GlowSettings -Settings $settings -Path $settingsPath
-Write-Host "Wired hooks into $settingsPath"
 
 # --- 1b. WSL ---------------------------------------------------------------
 if ($Wsl) {

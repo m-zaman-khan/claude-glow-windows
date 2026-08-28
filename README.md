@@ -25,9 +25,8 @@ binary, compiled on your machine at install time.
 
 ### Which Claude Code front-ends this covers
 
-The hooks go in `%USERPROFILE%\.claude\settings.json` — *user* scope, "you, in
-every project on this machine". The terminal CLI, the VS Code and JetBrains
-extensions, and the desktop app
+The hooks go in user-scope settings — "you, in every project on this machine".
+The terminal CLI, the VS Code and JetBrains extensions, and the desktop app
 [all read the same settings files](https://code.claude.com/docs/en/settings), so
 one install covers all of them:
 
@@ -82,8 +81,12 @@ into running sessions.
 
 The installer:
 
-1. Merges the hook wiring into `%USERPROFILE%\.claude\settings.json`
-   (a timestamped backup is written alongside first)
+1. Merges the hook wiring into every user-settings file Claude Code might read
+   here — `%USERPROFILE%\.claude\settings.json`, plus `CLAUDE_CONFIG_DIR`'s if
+   you have that set (a timestamped backup is written alongside each first).
+   Both are wired because `CLAUDE_CONFIG_DIR` is per-process: a terminal
+   launched with it set points elsewhere, while an IDE extension started from
+   the Start menu still reads the default.
 2. Adds a shortcut to your Startup folder so the overlay returns after a reboot
 3. Starts the overlay now
 
@@ -174,6 +177,12 @@ each monitor's own DPI, so it looks the same size on a 4K laptop panel as on a
 
 A single 150ms timer watches the session directory, the foreground window, and
 the monitor layout. It is plain Win32 — no WinForms, no WPF.
+
+The strips re-assert `HWND_TOPMOST` whenever the glow comes on, and every couple
+of seconds while it is lit. The taskbar is topmost too, and among topmost
+windows the order is by who was raised last — without this the taskbar sits over
+the bottom band and swallows it completely, while the other three edges look
+fine.
 
 `install.ps1` compiles `Glow.cs` with the `csc.exe` that ships with the .NET
 Framework (~260ms), so there is no build step for you and no binary for anyone to
