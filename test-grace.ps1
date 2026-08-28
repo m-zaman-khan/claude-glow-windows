@@ -94,6 +94,37 @@ Remove-Item (Join-Path $sess 'sess-blocked') -Force
 Start-Sleep -Seconds 2
 Assert 'dark once the last one is dealt with'   ([Math]::Abs((Get-Warmth) - $base) -lt 6)
 
+Write-Host ''
+Write-Host '=== destroying a strip must not take the overlay with it ==='
+# Every monitor layout change destroys and rebuilds all the strips. Quitting on
+# their WM_DESTROY killed the overlay silently on every plug, unplug or sleep.
+Add-Type -Namespace D -Name W -MemberDefinition @'
+  public delegate bool EnumProc(System.IntPtr h, System.IntPtr p);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, System.IntPtr p);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr h, out uint pid);
+  [DllImport("user32.dll")] public static extern int GetWindowLong(System.IntPtr h, int i);
+  [DllImport("user32.dll")] public static extern bool PostMessage(System.IntPtr h, uint m, System.IntPtr w, System.IntPtr l);
+'@
+$strip = [IntPtr]::Zero
+$cb = [D.W+EnumProc] {
+    param($h, $lp)
+    $wpid = 0
+    [D.W]::GetWindowThreadProcessId($h, [ref] $wpid) | Out-Null
+    if ($wpid -eq $p.Id) {
+        $ex = [D.W]::GetWindowLong($h, -20)
+        if (($ex -band 0x20) -and ($ex -band 0x80000)) { $script:strip = $h; return $false }
+    }
+    return $true
+}
+[D.W]::EnumWindows($cb, [IntPtr]::Zero) | Out-Null
+Assert 'found a strip window to destroy' ($strip -ne [IntPtr]::Zero)
+if ($strip -ne [IntPtr]::Zero) {
+    [D.W]::PostMessage($strip, 0x0002, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null   # WM_DESTROY
+    Start-Sleep -Seconds 2
+    $p.Refresh()
+    Assert 'the overlay survives it' (-not $p.HasExited)
+}
+
 Stop-Process -Id $p.Id -Force
 Start-Sleep -Milliseconds 400
 Remove-Item $exe -Force -ErrorAction SilentlyContinue

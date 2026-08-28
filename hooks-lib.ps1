@@ -81,6 +81,11 @@ rem  expires it. "off" clears both.
 if /i "%~1"=="on"   type nul>"%root%sessions\!key!"
 if /i "%~1"=="done" type nul>"%root%sessions\!key!.done"
 if /i "%~1"=="off"  del /q /f "%root%sessions\!key!" "%root%sessions\!key!.done" 2>nul
+rem  "end" is SessionEnd. It drops the block - nothing can be answered once the
+rem  session is gone - but leaves a finished-turn marker to live out its few
+rem  seconds. With claude -p the session ends the instant the turn does, and
+rem  clearing both here would kill the signal before it could ever show.
+if /i "%~1"=="end"  del /q /f "%root%sessions\!key!" 2>nul
 exit /b 0
 '@ -replace "`r?`n", "`r`n"
 
@@ -97,6 +102,7 @@ key=$(printf '%s' "$key" | tr '/\\ :*?"<>|' '__________' | tail -c 120)
 mkdir -p "$root/sessions" 2>/dev/null
 case "$1" in
   off)  rm -f "$root/sessions/$key" "$root/sessions/$key.done" ;;
+  end)  rm -f "$root/sessions/$key" ;;
   done) : > "$root/sessions/$key.done" ;;
   *)    : > "$root/sessions/$key" ;;
 esac
@@ -192,6 +198,9 @@ function Get-GlowHookPair {
                             args = @($pre + 'done'); async = $true; timeout = 10 }
         Off  = [ordered] @{ type = 'command'; command = $exe
                             args = @($pre + 'off');  async = $true; timeout = 10 }
+        # Session gone: drop the block, let a finished turn still be seen.
+        End  = [ordered] @{ type = 'command'; command = $exe
+                            args = @($pre + 'end');  async = $true; timeout = 10 }
     }
 }
 
@@ -210,6 +219,7 @@ function Get-GlowWiring {
     $on   = $pair.On
     $done = $pair.Done
     $off  = $pair.Off
+    $end  = $pair.End
 
     return @(
         # Finished its turn: your answer is ready, but nothing is blocked.
@@ -227,7 +237,7 @@ function Get-GlowWiring {
         # PostToolUse covers the approved-a-permission case; no hook fires at the
         # moment you click approve.
         [pscustomobject] @{ Event = 'PostToolUse';      Matcher = $null; Hook = $off }
-        [pscustomobject] @{ Event = 'SessionEnd';       Matcher = $null; Hook = $off }
+        [pscustomobject] @{ Event = 'SessionEnd';       Matcher = $null; Hook = $end }
     )
 }
 

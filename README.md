@@ -276,6 +276,7 @@ To make a change stick, edit the Startup shortcut's arguments
 powershell -ExecutionPolicy Bypass -File test-hooks.ps1     # settings.json merge/unmerge
 powershell -ExecutionPolicy Bypass -File test-overlay.ps1   # window geometry, real pixels
 powershell -ExecutionPolicy Bypass -File test-grace.ps1     # when the glow is allowed to appear
+powershell -ExecutionPolicy Bypass -File test-e2e.ps1       # against a real `claude -p` session
 ```
 
 `test-hooks.ps1` covers the only part of this repo that can damage an existing
@@ -297,7 +298,13 @@ no residue when cleared. That last check matters: `UpdateLayeredWindow` fails
 *silently* if the bitmap isn't premultiplied — the window exists, the geometry is
 right, and nothing is drawn. Stop claude-glow before running it.
 
-Both run in CI on `windows-latest`. The hook tests run twice, under Windows
+`test-e2e.ps1` runs `claude -p` for real, so Claude Code fires its own hooks with
+its own session id, and then watches the screen. Everything else drives the
+launcher and overlay directly, which is why nothing else caught `SessionEnd`
+wiping a finished-turn marker before it could be seen. It needs the CLI signed
+in and spends a few tokens, so it is not in CI.
+
+The rest run in CI on `windows-latest`. The hook tests run twice, under Windows
 PowerShell 5.1 and PowerShell 7, because the two differ on `ConvertTo-Json`. The
 overlay job needs a desktop session, which GitHub's runners provide but do not
 guarantee, so it is informational and does not gate the build.

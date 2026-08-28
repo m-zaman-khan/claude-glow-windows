@@ -1,0 +1,100 @@
+<#
+  End to end against a real Claude Code session.
+
+      powershell -ExecutionPolicy Bypass -File test-e2e.ps1
+
+  The other suites drive the launcher and the overlay directly. This one runs
+  `claude -p` for real, so Claude Code fires its own hooks with its own session
+  id, and then watches the screen. It is the only test that would have caught
+  SessionEnd wiping a finished-turn marker before it could ever be seen.
+
+  Needs the claude CLI on PATH and a signed-in account, and it spends a few
+  tokens. Not run in CI for those reasons.
+#>
+#Requires -Version 5.1
+$ErrorActionPreference = 'Stop'
+
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+Add-Type -Namespace E -Name W -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(System.IntPtr v);'
+[E.W]::SetProcessDpiAwarenessContext([IntPtr] -4) | Out-Null
+
+$state  = Join-Path $env:LOCALAPPDATA 'claude-glow'
+$sess   = Join-Path $state 'sessions'
+$fails  = 0
+function Assert { param([string] $N, [bool] $C)
+    if ($C) { Write-Host "  ok   $N" } else { Write-Host "  FAIL $N" -ForegroundColor Red; $script:fails++ } }
+
+$claude = (Get-Command claude -ErrorAction SilentlyContinue).Source
+if (-not $claude) { $claude = Join-Path $env:USERPROFILE '.local\bin\claude.exe' }
+if (-not (Test-Path -LiteralPath $claude)) {
+    Write-Host 'skip claude CLI not found' -ForegroundColor Yellow; exit 0
+}
+$pidFile = Join-Path $state 'pid'
+$running = $false
+if (Test-Path -LiteralPath $pidFile) {
+    $overlayPid = (Get-Content -LiteralPath $pidFile -Raw).Trim()
+    if ($overlayPid) { $running = [bool] (Get-Process -Id $overlayPid -ErrorAction SilentlyContinue) }
+}
+if (-not $running) {
+    Write-Host 'skip claude-glow is not running; install it first' -ForegroundColor Yellow; exit 0
+}
+
+function Get-Warmth {
+    $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $w = [Math]::Min(400, $b.Width); $h = 24
+    $bm = New-Object System.Drawing.Bitmap $w, $h
+    $g = [System.Drawing.Graphics]::FromImage($bm)
+    $g.CopyFromScreen($b.X + [int](($b.Width - $w) / 2), $b.Y, 0, 0, (New-Object System.Drawing.Size($w, $h)))
+    $g.Dispose(); $s = 0.0; $n = 0
+    for ($y = 0; $y -lt $h; $y += 2) {
+        for ($x = 0; $x -lt $w; $x += 4) { $c = $bm.GetPixel($x, $y); $s += ($c.R - $c.B); $n++ }
+    }
+    $bm.Dispose(); return $s / $n
+}
+
+Get-ChildItem $sess -File -ErrorAction SilentlyContinue | Remove-Item -Force
+Remove-Item (Join-Path $state 'glow') -Force -ErrorAction SilentlyContinue
+Start-Sleep -Seconds 2
+$base = Get-Warmth
+Write-Host ("baseline warmth {0:N1}" -f $base)
+Write-Host 'running a real claude -p session...'
+
+$job = Start-Job -ScriptBlock { param($exe) & $exe -p 'Reply with exactly: ok' 2>&1 | Out-String } -ArgumentList $claude
+
+$t0 = Get-Date
+$markerAt = $null; $litAt = $null; $darkAt = $null; $markerGone = $null
+while (((Get-Date) - $t0).TotalSeconds -lt 90) {
+    $el  = ((Get-Date) - $t0).TotalSeconds
+    $any = @(Get-ChildItem $sess -File -ErrorAction SilentlyContinue)
+    $lit = ((Get-Warmth) - $base) -gt 8
+    if (-not $markerAt   -and $any.Count)              { $markerAt = $el }
+    if (-not $litAt      -and $lit)                    { $litAt = $el }
+    if ($litAt -and -not $darkAt -and -not $lit)       { $darkAt = $el }
+    if ($markerAt -and -not $markerGone -and -not $any.Count) { $markerGone = $el }
+    if ($darkAt) { break }
+    Start-Sleep -Milliseconds 300
+}
+Remove-Job $job -Force -ErrorAction SilentlyContinue
+
+Write-Host ''
+Write-Host ("  hook wrote a marker at  {0}" -f $(if ($markerAt) { '{0:N1}s' -f $markerAt } else { 'never' }))
+Write-Host ("  screen lit at           {0}" -f $(if ($litAt)    { '{0:N1}s' -f $litAt }    else { 'never' }))
+Write-Host ("  went dark at            {0}" -f $(if ($darkAt)   { '{0:N1}s' -f $darkAt }   else { 'never' }))
+Write-Host ''
+
+Assert 'a real session fires the Stop hook'   ($null -ne $markerAt)
+Assert 'and the screen actually lights up'    ($null -ne $litAt)
+if ($markerAt -and $litAt) {
+    # 3s grace, plus slack for the 150ms poll and the fade.
+    Assert 'after the grace, not instantly'   (($litAt - $markerAt) -gt 2.0)
+    Assert 'and not much later than that'     (($litAt - $markerAt) -lt 7.0)
+}
+if ($litAt -and $darkAt) {
+    Assert 'it expires by itself'             (($darkAt - $litAt) -gt 3.0 -and ($darkAt - $litAt) -lt 12.0)
+}
+Assert 'the spent marker is cleaned up'       ($null -ne $markerGone)
+
+Write-Host ''
+if ($fails -eq 0) { Write-Host 'end-to-end checks passed' -ForegroundColor Green; exit 0 }
+Write-Host "$fails failed" -ForegroundColor Red
+exit 1

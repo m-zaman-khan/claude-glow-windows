@@ -207,11 +207,17 @@ static class Glow
         Log(string.Format(CultureInfo.InvariantCulture,
             "start   pid {0}  color #{1:X2}{2:X2}{3:X2}  intensity {4}  thickness {5}  poll {6}ms  (native)",
             System.Diagnostics.Process.GetCurrentProcess().Id, _color.R, _color.G, _color.B, _intensity, _thickness, _pollMs));
+        Log(string.Format(CultureInfo.InvariantCulture,
+            "        grace {0}ms; a finished turn shows for {1}ms, a block stays until dealt with",
+            _graceMs, _doneTtlMs));
 
         // Per-monitor DPI must be set before any window exists, or strips land in
         // the wrong place on mixed-DPI setups.
         try { SetProcessDpiAwarenessContext((IntPtr)(-4)); } catch { }
 
+        // Alpha per frame, where 16 is the ID_FADE timer period below - the two
+        // are one number in two places, and only this line knows it. Change the
+        // timer alone and the fade silently stops taking _fadeMs.
         _fadeStep = Math.Max(1, (int)(255.0 / Math.Max(1.0, _fadeMs / 16.0)));
 
         _wndProc = new WndProc(Proc);
@@ -577,7 +583,11 @@ static class Glow
                 _screenSig = "";                 // force a rebuild on the next tick
                 return IntPtr.Zero;
             case WM_DESTROY:
-                PostQuitMessage(0);
+                // Only the owner window ending means the app is ending. Every
+                // strip is destroyed and rebuilt on each monitor layout change,
+                // and quitting on those took the overlay down silently every
+                // time a display was plugged, unplugged or slept.
+                if (h == _owner) PostQuitMessage(0);
                 return IntPtr.Zero;
         }
         return DefWindowProc(h, msg, w, l);
