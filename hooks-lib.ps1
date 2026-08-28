@@ -152,8 +152,7 @@ function Build-GlowExe {
       download. Add-Type already depends on this compiler, so it is present
       wherever the PowerShell overlay ran.
 
-      Returns the path to the exe, or $null if it could not be built - the
-      caller falls back to ClaudeGlow.ps1.
+      Returns the path to the exe, or $null if it could not be built.
     #>
     param(
         [Parameter(Mandatory)] [string] $SourcePath,

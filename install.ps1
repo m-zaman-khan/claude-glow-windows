@@ -30,7 +30,6 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 . (Join-Path $root 'hooks-lib.ps1')
 
-$overlayPs1   = Join-Path $root 'ClaudeGlow.ps1'
 $glowSource   = Join-Path $root 'Glow.cs'
 $stateDir     = Join-Path $env:LOCALAPPDATA 'claude-glow'
 $glowExe      = Join-Path $stateDir 'Glow.exe'
@@ -38,8 +37,8 @@ $flagPath     = Join-Path $stateDir 'glow'
 $settingsPath = Join-Path $env:USERPROFILE '.claude\settings.json'
 $shortcutPath = Join-Path ([Environment]::GetFolderPath('Startup')) 'Claude Code Glow.lnk'
 
-if (-not (Test-Path -LiteralPath $overlayPs1)) {
-    throw "ClaudeGlow.ps1 not found next to install.ps1 (looked in $root)."
+if (-not (Test-Path -LiteralPath $glowSource)) {
+    throw "Glow.cs not found next to install.ps1 (looked in $root)."
 }
 
 New-Item -ItemType Directory -Path $stateDir -Force | Out-Null
@@ -57,16 +56,20 @@ if (Test-Path -LiteralPath $pidFile) {
 # it drops the PowerShell host and draws four thin edge strips per monitor
 # instead of a full-screen surface. Compiled here by the csc.exe that ships with
 # Windows, so nothing is downloaded and nothing needs signing.
-$built = Build-GlowExe -SourcePath $glowSource -OutputPath $glowExe
-if ($built) {
-    $runTarget = $built
-    $runArgs   = ''
-    Write-Host "Overlay:  Glow.exe (native, ~30 MB) - compiled to $built"
-} else {
-    $runTarget = (Get-Command powershell.exe).Source
-    $runArgs   = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$overlayPs1`""
-    Write-Host 'Overlay:  ClaudeGlow.ps1 (PowerShell, ~130 MB) - could not compile Glow.cs.'
+$runTarget = Build-GlowExe -SourcePath $glowSource -OutputPath $glowExe
+if (-not $runTarget) {
+    throw @"
+Could not compile Glow.cs.
+
+This needs csc.exe from the .NET Framework, normally at
+  %WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe
+It ships in-box with Windows 10 and 11, and PowerShell's Add-Type uses it too,
+so a missing one usually means .NET Framework 4.x is disabled or damaged.
+
+Re-run with -Verbose to see the compiler output.
+"@
 }
+Write-Host "Overlay:  Glow.exe (~30 MB) - compiled to $runTarget\"
 
 # --- 0. Launcher scripts ---------------------------------------------------
 # The hooks call these rather than writing the flag inline, so each session gets
@@ -128,7 +131,6 @@ if ($NoAutoStart) {
     $shell = New-Object -ComObject WScript.Shell
     $lnk = $shell.CreateShortcut($shortcutPath)
     $lnk.TargetPath = $runTarget
-    $lnk.Arguments  = $runArgs
     $lnk.WorkingDirectory = $root
     $lnk.WindowStyle = 7    # minimised
     $lnk.Description = 'Ambient screen glow when Claude Code needs you'
@@ -143,11 +145,7 @@ if ($NoAutoStart) {
 Remove-Item -LiteralPath $flagPath -Force -ErrorAction SilentlyContinue
 Get-ChildItem -LiteralPath (Join-Path $stateDir 'sessions') -File -ErrorAction SilentlyContinue |
     Remove-Item -Force -ErrorAction SilentlyContinue
-if ($runArgs) {
-    Start-Process -FilePath $runTarget -WindowStyle Hidden -ArgumentList $runArgs
-} else {
-    Start-Process -FilePath $runTarget -WindowStyle Hidden
-}
+Start-Process -FilePath $runTarget -WindowStyle Hidden
 
 Write-Host ''
 Write-Host 'claude-glow is running. Claude Code reloads hooks on its own -'

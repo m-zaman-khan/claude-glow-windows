@@ -1,3 +1,5 @@
 *.claude-glow-backup-*
 Glow.exe
 *.pdb
+err.txt
+out.txt

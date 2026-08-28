@@ -16,11 +16,12 @@ which does the same thing on macOS via Hammerspoon.
 ## Requirements
 
 - Windows 10 1703+ or Windows 11
-- Windows PowerShell 5.1 (ships with Windows) or PowerShell 7
+- Windows PowerShell 5.1 (ships with Windows) or PowerShell 7 — for install only; the overlay itself needs neither
 - [Claude Code](https://code.claude.com/docs) on native Windows
 
-No Hammerspoon-equivalent to install, no .NET SDK, no build step, no `jq`. The
-overlay is a single PowerShell script drawing through Win32 directly.
+No Hammerspoon-equivalent to install, no .NET SDK, no build step, no `jq`, and
+nothing to download but the repo itself. The overlay is a 20 KB native Win32
+binary, compiled on your machine at install time.
 
 ### Which Claude Code front-ends this covers
 
@@ -50,7 +51,7 @@ actually needs you.
 
 Measured idle on a two-monitor mixed-DPI setup:
 
-| | Glow.exe | ClaudeGlow.ps1 (fallback) |
+| | Glow.exe | earlier PowerShell build |
 | --- | --- | --- |
 | Working set | **30 MB** | 130 MB |
 | Private bytes | **20 MB** | 93 MB |
@@ -177,9 +178,14 @@ the monitor layout. It is plain Win32 — no WinForms, no WPF.
 `install.ps1` compiles `Glow.cs` with the `csc.exe` that ships with the .NET
 Framework (~260ms), so there is no build step for you and no binary for anyone to
 download — which also means no SmartScreen prompt and nothing to code-sign. That
-compiler already backs PowerShell's `Add-Type`, so it is present wherever the
-older PowerShell overlay ran. If the compile fails, install falls back to
-`ClaudeGlow.ps1` and says so.
+compiler is in-box on Windows 10 and 11, and PowerShell's own `Add-Type` uses it,
+so a missing one means .NET Framework 4.x is disabled or damaged; install stops
+with that diagnosis rather than limping on.
+
+There is deliberately no second implementation to fall back to. An earlier
+PowerShell overlay filled that role, but it called `Add-Type` — the same
+compiler — so it could not survive the failure it existed for, while costing a
+full parallel copy of the behaviour to keep in sync.
 
 ### Which events fire the glow
 

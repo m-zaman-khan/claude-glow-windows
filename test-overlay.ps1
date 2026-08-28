@@ -26,18 +26,12 @@ Add-Type -Namespace V -Name W -MemberDefinition @'
 [V.W]::SetProcessDpiAwarenessContext([IntPtr]-4) | Out-Null
 Add-Type -AssemblyName System.Windows.Forms
 
-# Test what ships. Glow.exe is the default overlay, so build it into TEMP and
-# exercise that; fall back to the PowerShell overlay where csc is unavailable.
+# Build and test the binary that actually ships.
 . (Join-Path $PSScriptRoot 'hooks-lib.ps1')
-$builtExe = Build-GlowExe -SourcePath (Join-Path $PSScriptRoot 'Glow.cs') `
-                          -OutputPath (Join-Path $env:TEMP "claude-glow-test-$PID.exe")
-if ($builtExe) {
-    $overlay = $builtExe
-    Write-Host "overlay under test: Glow.exe (native)"
-} else {
-    $overlay = Join-Path $PSScriptRoot 'ClaudeGlow.ps1'
-    Write-Host "overlay under test: ClaudeGlow.ps1 (csc unavailable)"
-}
+$overlay = Build-GlowExe -SourcePath (Join-Path $PSScriptRoot 'Glow.cs') `
+                         -OutputPath (Join-Path $env:TEMP "claude-glow-test-$PID.exe")
+if (-not $overlay) { Write-Host 'FAIL could not compile Glow.cs' -ForegroundColor Red; exit 1 }
+Write-Host "overlay under test: $overlay"
 $flag    = Join-Path $env:LOCALAPPDATA 'claude-glow\glow'
 $err     = Join-Path $env:TEMP 'claude-glow-test-stderr.txt'
 $out     = Join-Path $env:TEMP 'claude-glow-test-stdout.txt'
@@ -47,12 +41,7 @@ function Assert { param([string]$N, [bool]$C)
 
 Remove-Item $flag, $err, $out -Force -ErrorAction SilentlyContinue
 
-if ($builtExe) {
-    $p = Start-Process $overlay -PassThru -WindowStyle Hidden -RedirectStandardError $err -RedirectStandardOutput $out
-} else {
-    $p = Start-Process powershell.exe -PassThru -WindowStyle Hidden -RedirectStandardError $err -RedirectStandardOutput $out `
-        -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File', "`"$overlay`"")
-}
+$p = Start-Process $overlay -PassThru -WindowStyle Hidden -RedirectStandardError $err -RedirectStandardOutput $out
 Start-Sleep -Seconds 5
 
 if ($p.HasExited) {
@@ -89,32 +78,23 @@ Write-Host 'overlay windows:'
 $found | ForEach-Object { Write-Host ("  {0}   {1},{2} {3}x{4}" -f $_.Ex, $_.X, $_.Y, $_.W, $_.H) }
 Write-Host ''
 
-if ($builtExe) {
-    # Four thin edge strips per monitor instead of one full-screen surface:
-    # the middle of a full-screen overlay is transparent and never used.
-    Assert "four strips per monitor ($($screens.Count) monitor(s))" ($found.Count -eq 4 * $screens.Count)
-    $surface = 0; foreach ($f in $found) { $surface += $f.W * $f.H }
-    $fullArea = 0; foreach ($s in $screens) { $fullArea += $s.Bounds.Width * $s.Bounds.Height }
-    Write-Host ('surface: {0:N1} MB of ARGB vs {1:N1} MB full-screen ({2:N1}x less)' -f `
-        ($surface*4/1MB), ($fullArea*4/1MB), ($fullArea/[double]$surface))
-    Assert 'strips use far less surface than full screen' ($surface -lt $fullArea / 4)
-    foreach ($s in $screens) {
-        $onIt = @($found | Where-Object {
-            $_.X -ge $s.Bounds.X -and $_.Y -ge $s.Bounds.Y -and
-            $_.X -lt ($s.Bounds.X + $s.Bounds.Width) -and $_.Y -lt ($s.Bounds.Y + $s.Bounds.Height) })
-        Assert "four strips on $($s.DeviceName)" ($onIt.Count -eq 4)
-        Assert "strips span the full width of $($s.DeviceName)" (
-            @($onIt | Where-Object { $_.W -eq $s.Bounds.Width }).Count -eq 2)
-        Assert "strips span the full height of $($s.DeviceName)" (
-            @($onIt | Where-Object { $_.H -eq $s.Bounds.Height }).Count -eq 2)
-    }
-} else {
-    Assert "one overlay window per monitor ($($screens.Count))" ($found.Count -eq $screens.Count)
-    foreach ($s in $screens) {
-        $hit = $found | Where-Object { $_.X -eq $s.Bounds.X -and $_.Y -eq $s.Bounds.Y -and
-                                       $_.W -eq $s.Bounds.Width -and $_.H -eq $s.Bounds.Height }
-        Assert "covers $($s.DeviceName) exactly" (@($hit).Count -eq 1)
-    }
+# Four thin edge strips per monitor instead of one full-screen surface:
+# the middle of a full-screen overlay is transparent and never used.
+Assert "four strips per monitor ($($screens.Count) monitor(s))" ($found.Count -eq 4 * $screens.Count)
+$surface = 0; foreach ($f in $found) { $surface += $f.W * $f.H }
+$fullArea = 0; foreach ($s in $screens) { $fullArea += $s.Bounds.Width * $s.Bounds.Height }
+Write-Host ('surface: {0:N1} MB of ARGB vs {1:N1} MB full-screen ({2:N1}x less)' -f `
+    ($surface*4/1MB), ($fullArea*4/1MB), ($fullArea/[double]$surface))
+Assert 'strips use far less surface than full screen' ($surface -lt $fullArea / 4)
+foreach ($s in $screens) {
+    $onIt = @($found | Where-Object {
+        $_.X -ge $s.Bounds.X -and $_.Y -ge $s.Bounds.Y -and
+        $_.X -lt ($s.Bounds.X + $s.Bounds.Width) -and $_.Y -lt ($s.Bounds.Y + $s.Bounds.Height) })
+    Assert "four strips on $($s.DeviceName)" ($onIt.Count -eq 4)
+    Assert "strips span the full width of $($s.DeviceName)" (
+        @($onIt | Where-Object { $_.W -eq $s.Bounds.Width }).Count -eq 2)
+    Assert "strips span the full height of $($s.DeviceName)" (
+        @($onIt | Where-Object { $_.H -eq $s.Bounds.Height }).Count -eq 2)
 }
 foreach ($f in $found) {
     Assert "$($f.Ex): click-through + toolwindow + noactivate + topmost" (
@@ -196,7 +176,7 @@ Assert 'goes dark once the last one clears'       ([Math]::Abs($noneWaiting.Warm
 
 Stop-Process -Id $p.Id -Force
 Start-Sleep -Milliseconds 300
-if ($builtExe) { Remove-Item -LiteralPath $builtExe -Force -ErrorAction SilentlyContinue }
+Remove-Item -LiteralPath $overlay -Force -ErrorAction SilentlyContinue
 $stderr = if (Test-Path $err) { (Get-Content $err -Raw) } else { '' }
 Assert 'no stderr output' ([string]::IsNullOrWhiteSpace($stderr))
 if (-not [string]::IsNullOrWhiteSpace($stderr)) { Write-Host $stderr }
