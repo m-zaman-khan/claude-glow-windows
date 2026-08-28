@@ -107,19 +107,33 @@ deletes the state directory. A backup of `settings.json` is written first.
 
 Two halves that only meet at a flag file:
 
-**The hooks** run a small generated launcher, `%LOCALAPPDATA%\claude-glow\glow.cmd`,
-with `on` or `off`. They use hook *exec form* (`command` + `args`), which spawns
-`cmd.exe` directly with no shell in front of it — about 10ms, versus ~300ms to
-boot PowerShell on every single `PostToolUse` — and are marked `async` so they
-never block Claude Code.
+**The hooks** run a small generated launcher with `on` or `off`, using hook
+*exec form* (`command` + `args`) so the launcher is spawned directly with no
+shell in front of it. They are marked `async`, so Claude Code never waits on
+them.
 
-The launcher touches or deletes **one file per project** under
-`%LOCALAPPDATA%\claude-glow\sessions\`, keyed on `CLAUDE_PROJECT_DIR`. That
-matters: with a single shared flag, any session finishing a tool call would
-delete a glow another session had raised, and you'd miss the signal entirely.
-Sanitising a path into a filename takes three substitutions and delayed
-expansion, which is unreadable crammed into a JSON string — hence a generated
-script rather than an inline command.
+The launcher touches or deletes **one file per session** under
+`%LOCALAPPDATA%\claude-glow\sessions\`, and the overlay glows while that
+directory is non-empty. That refcount is the whole point: with a single shared
+flag, any session finishing a tool call would delete a glow another session had
+raised, and you would miss the signal entirely.
+
+Sessions are keyed on `session_id`, which arrives only in the hook's stdin
+payload. `cmd` cannot parse stdin, so `glow.js` runs under `cscript` — about
+48ms, against ~160ms to boot PowerShell for the same job:
+
+| Launcher | Keyed on | Cost | Used when |
+| --- | --- | --- | --- |
+| `glow.js` | `session_id` (stdin) | ~48ms | default |
+| `glow.cmd` | `CLAUDE_PROJECT_DIR` (env) | ~20ms | Windows Script Host disabled |
+| `glow.sh` | `session_id` (stdin, via `sed`) | — | WSL |
+
+`install.ps1` runs `glow.js` once and checks it produced the file it should
+have, because group policy disables Windows Script Host on plenty of managed
+machines — better to fall back to the coarser per-project launcher than to wire
+hooks that silently do nothing. It prints which one it chose. Either way, a
+missing or unreadable payload degrades to the project, then to a single shared
+slot, rather than to a screen that never lights up.
 
 **The overlay** (`ClaudeGlow.ps1`) runs resident and puts one borderless,
 topmost, click-through window on each monitor. Each surface — four gradient bands
@@ -209,11 +223,14 @@ powershell -ExecutionPolicy Bypass -File test-overlay.ps1   # window geometry pe
 
 `test-hooks.ps1` covers the only part of this repo that can damage an existing
 config: it checks that merging is idempotent, that unrelated hooks survive both
-install and uninstall, and that uninstall leaves no empty scaffolding behind. It
-then drives the real generated `glow.cmd` to prove one project going quiet leaves
-another still waiting, that a path never survives into a filename as a colon
-(which would silently become an NTFS alternate data stream), and that an unset
-`CLAUDE_PROJECT_DIR` degrades to a shared slot rather than a dark screen.
+install and uninstall, and that uninstall leaves no empty scaffolding behind.
+
+It then drives the real generated launchers rather than trusting they say the
+right things: that two sessions in the *same* project get separate slots and one
+going quiet leaves its sibling waiting; that a path never survives into a
+filename as a colon (which would silently become an NTFS alternate data stream);
+and that a missing payload or unset `CLAUDE_PROJECT_DIR` degrades to a shared
+slot rather than a dark screen.
 
 `test-overlay.ps1` starts the overlay, asserts that exactly one click-through
 window lands on each monitor at the correct *physical* pixel bounds, then reads
@@ -280,12 +297,9 @@ layout and the window rects side by side.
 - **Exclusive-fullscreen apps cover the overlay.** Games and some video players
   bypass the compositor entirely. Borderless-fullscreen is fine. The macOS
   version has the same limitation.
-- **Two sessions in the *same* project still share a slot.** Sessions are
-  tracked per project directory, which is all a hook can know cheaply: there is
-  no `$CLAUDE_SESSION_ID` environment variable, and `session_id` arrives only in
-  the stdin JSON that exec-form hooks never see. Reading it would put a shell
-  back on every `PostToolUse`. Concurrent sessions in *different* projects — the
-  normal case — are tracked correctly and independently.
+- **With Windows Script Host disabled, tracking drops to per-project.** Two
+  sessions in the same folder then share one slot. `install.ps1` detects this
+  and says so; sessions in different folders stay independent either way.
 - **A session killed outright leaves its file behind**, since no `SessionEnd`
   hook runs. The glow stays up until you focus a terminal, which clears every
   waiting session at once.

@@ -90,7 +90,7 @@ Assert 'top-level keys survive'     ($clean['model'] -eq 'opus')
 
 Write-Host 'wsl wiring'
 $wslScript = '/mnt/c/Users/test user/AppData/Local/claude-glow/glow.sh'
-$w = Roundtrip (Merge-GlowHook -Settings ([ordered] @{}) -LauncherPath $wslScript -Platform Wsl -ShExe '/bin/sh')
+$w = Roundtrip (Merge-GlowHook -Settings ([ordered] @{}) -LauncherPath $wslScript -ShExe '/bin/sh')
 $wslOn  = @(@($w.hooks.Stop)[0]['hooks'])[0]
 $wslOff = @(@($w.hooks.SessionEnd)[0]['hooks'])[0]
 Assert 'runs the distro sh'            ($wslOn['command'] -eq '/bin/sh')
@@ -175,6 +175,58 @@ Assert 'still works with no CLAUDE_PROJECT_DIR' ((Get-SessionCount) -eq 1)
 & cmd.exe /c $L.Cmd 'off' 2>&1 | Out-Null
 Assert 'and clears again' ((Get-SessionCount) -eq 0)
 if ($saved) { $env:CLAUDE_PROJECT_DIR = $saved }
+
+# --- glow.js: per session, not per project ---------------------------------
+Write-Host 'glow.js (session-precise launcher)'
+if (-not (Test-GlowJsLauncher -JsPath $L.Js)) {
+    Write-Host '  skip Windows Script Host unavailable on this machine' -ForegroundColor Yellow
+} else {
+    function Invoke-Js {
+        param([string] $SessionId, [string] $Action, [string] $Project = 'C:\same\repo')
+        $prev = $env:CLAUDE_PROJECT_DIR
+        $env:CLAUDE_PROJECT_DIR = $Project
+        try {
+            $psi = New-Object System.Diagnostics.ProcessStartInfo
+            $psi.FileName              = 'cscript.exe'
+            $psi.Arguments             = "//nologo //B //E:JScript `"$($L.Js)`" $Action"
+            $psi.RedirectStandardInput = $true
+            $psi.UseShellExecute       = $false
+            $psi.CreateNoWindow        = $true
+            $p = [System.Diagnostics.Process]::Start($psi)
+            if ($SessionId) { $p.StandardInput.Write('{"session_id":"' + $SessionId + '","hook_event_name":"Stop"}') }
+            $p.StandardInput.Close()
+            $p.WaitForExit(10000) | Out-Null
+        } finally {
+            if ($null -eq $prev) { Remove-Item Env:\CLAUDE_PROJECT_DIR -ErrorAction SilentlyContinue }
+            else { $env:CLAUDE_PROJECT_DIR = $prev }
+        }
+    }
+
+    Get-ChildItem -LiteralPath $sessions -File -EA SilentlyContinue | Remove-Item -Force
+
+    # Both sessions are in the SAME project. glow.cmd would give them one slot.
+    Invoke-Js 'sess-aaa' 'on'
+    Invoke-Js 'sess-bbb' 'on'
+    Assert 'two sessions in one project get two slots' ((Get-SessionCount) -eq 2)
+    Assert 'keyed on session_id, not the project' (
+        @(Get-ChildItem -LiteralPath $sessions -File).Name -contains 'sess-aaa')
+
+    Invoke-Js 'sess-bbb' 'off'
+    Assert 'one session going off leaves its sibling waiting' ((Get-SessionCount) -eq 1)
+    Assert 'and the survivor is the right session' (
+        @(Get-ChildItem -LiteralPath $sessions -File)[0].Name -eq 'sess-aaa')
+
+    Invoke-Js 'sess-aaa' 'off'
+    Assert 'last session going off clears everything' ((Get-SessionCount) -eq 0)
+
+    # No stdin payload at all must fall back to the project, not go dark.
+    Invoke-Js $null 'on'
+    Assert 'falls back to the project with no payload' ((Get-SessionCount) -eq 1)
+    Assert 'fallback name is sanitised' (
+        @(Get-ChildItem -LiteralPath $sessions -File)[0].Name -notmatch '[:\\]')
+    Invoke-Js $null 'off'
+    Assert 'fallback clears too' ((Get-SessionCount) -eq 0)
+}
 
 $shBytes = [System.IO.File]::ReadAllBytes($L.Sh)
 # /bin/sh rejects a shebang line ending in CR, and this file is written from Windows.
