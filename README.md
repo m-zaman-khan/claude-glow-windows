@@ -122,13 +122,20 @@ rebuilt — or edit the shortcut's arguments directly.
 ### Which apps count as "a terminal"
 
 ```
-WindowsTerminal, OpenConsole, conhost, powershell, pwsh, cmd, mintty,
+WindowsTerminal, powershell, pwsh, cmd, mintty,
 alacritty, wezterm-gui, kitty, Hyper, Tabby, WarpTerminal,
 Code, Code - Insiders, Cursor, windsurf
 ```
 
 Process names, without `.exe`. To find one, focus the app and run
 `Get-Process | Where-Object MainWindowTitle | Select-Object ProcessName, MainWindowTitle`.
+
+`conhost` and `OpenConsole` are deliberately **not** in that list. They host
+consoles for every background CLI tool on the machine, not just terminals you sit
+in, so matching them risks clearing the glow when you never touched a terminal —
+there are typically dozens running at any moment. On Windows 11 a `cmd` window is
+owned by `WindowsTerminal` anyway. Add `conhost` back if you have set the legacy
+Windows Console Host as your default terminal.
 
 Matching is per-process, so for editors with integrated terminals (VS Code,
 Cursor) the glow clears whenever the app comes to the front, whether or not the
@@ -149,7 +156,32 @@ install and uninstall, and that uninstall leaves no empty scaffolding behind.
 window lands on each monitor at the correct *physical* pixel bounds. Stop
 claude-glow before running it.
 
+Both run in CI on `windows-latest`. The hook tests run twice, under Windows
+PowerShell 5.1 and PowerShell 7, because the two differ on `ConvertTo-Json`. The
+overlay job needs a desktop session, which GitHub's runners provide but do not
+guarantee, so it is informational and does not gate the build.
+
 ## Troubleshooting
+
+**Start with the log.** The overlay runs unattended with no console, so it writes
+everything interesting to `%LOCALAPPDATA%\claude-glow\claude-glow.log`:
+
+```powershell
+Get-Content "$env:LOCALAPPDATA\claude-glow\claude-glow.log" -Tail 40
+```
+
+```
+2026-08-28 19:08:04  start   pid 97468  color #FF7300  intensity 0.55  thickness 42  poll 150ms
+2026-08-28 19:08:04          terminals: WindowsTerminal, powershell, pwsh, cmd, ...
+2026-08-28 19:08:05  screens 2 window(s) for -173,1080,2256,1504;0,0,1920,1080
+2026-08-28 19:08:09  glow    ON
+2026-08-28 19:08:11  clear   focus moved to a terminal
+2026-08-28 19:08:11  glow    off
+```
+
+Startup config, the monitor layout it detected, and every glow transition. Repeated
+errors are collapsed to one line with a count, and the log is truncated at 1 MB on
+startup. Please include it in bug reports.
 
 **Glow never appears.** Check the overlay is running:
 `Get-Process -Id (Get-Content "$env:LOCALAPPDATA\claude-glow\pid")`. If it is,

@@ -29,8 +29,14 @@ param(
     [int] $PollMs = 150,
 
     # Focusing any of these clears the glow. Process names, no .exe.
+    #
+    # Deliberately no 'conhost' or 'OpenConsole'. Those host consoles for every
+    # background CLI tool on the machine, not just terminals you sit in, so they
+    # are a spurious-clear risk. On Windows 11 a cmd window is owned by
+    # WindowsTerminal anyway. Add 'conhost' back if you have set the legacy
+    # Windows Console Host as your default terminal.
     [string[]] $TerminalProcesses = @(
-        'WindowsTerminal', 'OpenConsole', 'conhost', 'powershell', 'pwsh', 'cmd',
+        'WindowsTerminal', 'powershell', 'pwsh', 'cmd',
         'mintty', 'alacritty', 'wezterm-gui', 'kitty', 'Hyper', 'Tabby', 'WarpTerminal',
         'Code', 'Code - Insiders', 'Cursor', 'windsurf'
     )
@@ -76,8 +82,47 @@ if (-not $createdNew) {
 
 $StateDir = Join-Path $env:LOCALAPPDATA 'claude-glow'
 $FlagPath = Join-Path $StateDir 'glow'
+$LogPath  = Join-Path $StateDir 'claude-glow.log'
 New-Item -ItemType Directory -Path $StateDir -Force | Out-Null
 Set-Content -Path (Join-Path $StateDir 'pid') -Value $PID -Encoding ascii
+
+# --- Logging ---------------------------------------------------------------
+# This process runs unattended for weeks with no console, so a failure that is
+# only thrown is a failure nobody can report. Everything interesting goes here.
+$script:LastError   = ''
+$script:ErrorRepeat = 0
+
+function Write-GlowLog {
+    param([string] $Message)
+    # Logging must never be the thing that takes the overlay down.
+    try {
+        [System.IO.File]::AppendAllText(
+            $LogPath, ('{0:yyyy-MM-dd HH:mm:ss}  {1}{2}' -f (Get-Date), $Message, [Environment]::NewLine))
+    } catch { }
+}
+
+function Write-GlowError {
+    param([string] $Message)
+    # A broken tick repeats about seven times a second. Collapse repeats or the
+    # log becomes the bug.
+    if ($Message -eq $script:LastError) { $script:ErrorRepeat++; return }
+    if ($script:ErrorRepeat -gt 0) {
+        Write-GlowLog ('        ...previous error repeated {0} more times' -f $script:ErrorRepeat)
+    }
+    Write-GlowLog ('ERROR   {0}' -f $Message)
+    $script:LastError   = $Message
+    $script:ErrorRepeat = 0
+}
+
+try {
+    if ([System.IO.File]::Exists($LogPath) -and ((Get-Item -LiteralPath $LogPath).Length -gt 1MB)) {
+        [System.IO.File]::WriteAllText($LogPath, '')
+    }
+} catch { }
+
+Write-GlowLog ('start   pid {0}  color {1}  intensity {2}  thickness {3}  poll {4}ms' -f
+    $PID, $Color, $Intensity, $Thickness, $PollMs)
+Write-GlowLog ('        terminals: {0}' -f ($TerminalProcesses -join ', '))
 
 # Hide the console when launched by hand; the Startup shortcut never shows one.
 $consoleWnd = [ClaudeGlow.Native]::GetConsoleWindow()
@@ -185,12 +230,14 @@ function Sync-Window {
         [System.Windows.Forms.Screen]::AllScreens | ForEach-Object { New-GlowWindow $_.Bounds }
     )
     if ($script:GlowOn) { foreach ($w in $script:Windows) { $w.Opacity = 1.0 } }
+    Write-GlowLog ('screens {0} window(s) for {1}' -f $script:Windows.Count, $sig)
 }
 
 function Set-Glow {
     param([bool] $On)
     if ($script:GlowOn -eq $On) { return }
     $script:GlowOn = $On
+    Write-GlowLog ('glow    {0}' -f $(if ($On) { 'ON' } else { 'off' }))
     $to = if ($On) { 1.0 } else { 0.0 }
     $anim = New-Object System.Windows.Media.Animation.DoubleAnimation(
         $to, (New-Object System.Windows.Duration ([TimeSpan]::FromMilliseconds($FadeMs))))
@@ -243,15 +290,25 @@ $timer.Add_Tick({
 
         $want = [System.IO.File]::Exists($FlagPath)
         if ($want -and (Test-FocusMovedToTerminal)) {
+            Write-GlowLog 'clear   focus moved to a terminal'
             try { [System.IO.File]::Delete($FlagPath) } catch { }
             $want = $false
         } elseif (-not $want) {
             [void] (Test-FocusMovedToTerminal)   # keep focus history warm while idle
         }
         Set-Glow $want
+
+        # Close out a burst of errors, so the log says when it stopped rather
+        # than leaving the last count dangling forever.
+        if ($script:ErrorRepeat -gt 0) {
+            Write-GlowLog ('        ...repeated {0} more times, recovered' -f $script:ErrorRepeat)
+            $script:ErrorRepeat = 0
+            $script:LastError   = ''
+        }
     } catch {
         # A transient failure (monitor mid-hotplug, file mid-write) must not take
-        # the resident process down.
+        # the resident process down, but it must not vanish silently either.
+        Write-GlowError $_.Exception.Message
     }
 })
 $timer.Start()

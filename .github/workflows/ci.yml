@@ -1,0 +1,48 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  hooks:
+    # The settings.json surgery is the part that can damage a real config, so it
+    # runs on both hosts users actually have: Windows PowerShell 5.1 (ships with
+    # Windows, what the scripts target) and PowerShell 7 (different
+    # ConvertTo-Json behaviour, so worth proving separately).
+    name: hooks / ${{ matrix.shell }}
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shell: [powershell, pwsh]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Report host version
+        shell: ${{ matrix.shell }}
+        run: $PSVersionTable | Format-List | Out-String | Write-Host
+      - name: Hook merge and unmerge
+        shell: ${{ matrix.shell }}
+        run: .\test-hooks.ps1
+
+  overlay:
+    # Creates real WPF windows, so it needs a desktop. GitHub's Windows runners
+    # normally provide one, but that is not a contract they make: this job is
+    # informational and does not gate the build. Read its log if the geometry
+    # ever looks wrong.
+    name: overlay (informational)
+    runs-on: windows-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: Window geometry per monitor
+        shell: powershell
+        run: .\test-overlay.ps1
+      - name: Overlay log
+        if: always()
+        shell: powershell
+        run: |
+          $log = Join-Path $env:LOCALAPPDATA 'claude-glow\claude-glow.log'
+          if (Test-Path $log) { Get-Content $log } else { Write-Host 'no log written' }
