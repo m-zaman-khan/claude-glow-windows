@@ -20,6 +20,7 @@ Add-Type -Namespace E -Name W -MemberDefinition '[DllImport("user32.dll")] publi
 [E.W]::SetProcessDpiAwarenessContext([IntPtr] -4) | Out-Null
 
 $state  = Join-Path $env:LOCALAPPDATA 'claude-glow'
+$testStart = Get-Date
 $sess   = Join-Path $state 'sessions'
 $fails  = 0
 function Assert { param([string] $N, [bool] $C)
@@ -99,7 +100,16 @@ if ($markerAt -and $litAt) {
 if ($litAt -and $darkAt) {
     Assert 'it expires by itself'             (($darkAt - $litAt) -gt 3.0 -and ($darkAt - $litAt) -lt 12.0)
 }
-Assert 'the spent marker is cleaned up'       ($null -ne $markerGone)
+# While you are away (locked, or no input for 2 minutes) the overlay keeps spent
+# finished-turn markers to re-show when you are back - so during an unattended
+# run, "kept" is the right answer, not a failure.
+Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class E2EIdle { [StructLayout(LayoutKind.Sequential)] struct L { public uint cbSize, dwTime; } [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref L p); public static double Seconds() { L l = new L(); l.cbSize = 8; GetLastInputInfo(ref l); return unchecked((uint)Environment.TickCount - l.dwTime) / 1000.0; } }'
+$idle = [E2EIdle]::Seconds()
+if ($null -eq $markerGone -and $idle -ge 120) {
+    Write-Host ("  skip the spent marker is kept: no input for {0:N0}s, so you count as away and it will be re-shown when you are back" -f $idle) -ForegroundColor Yellow
+} else {
+    Assert 'the spent marker is cleaned up'   ($null -ne $markerGone)
+}
 
 # --- self-heal survives Claude ---------------------------------------------
 # Kill the overlay the way a crash would - no "stopped" left behind - and let a
@@ -127,6 +137,11 @@ Assert 'the session ends: nothing it started holds its output open' $ended
 Assert 'an overlay is running after the session has exited'          $revived
 # Leave things as found.
 if (-not $revived) { Start-Process -FilePath $exe }
+
+# Leave no finished-turn markers from our own claude -p runs behind: while you
+# are away they would be kept and re-shown - a glow you never caused.
+Get-ChildItem $sess -Filter *.done -File -ErrorAction SilentlyContinue |
+    Where-Object { $_.LastWriteTime -ge $testStart } | Remove-Item -Force -ErrorAction SilentlyContinue
 
 Write-Host ''
 if ($fails -eq 0) { Write-Host 'end-to-end checks passed' -ForegroundColor Green; exit 0 }
