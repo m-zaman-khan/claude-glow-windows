@@ -3,12 +3,14 @@
 //  Compiled at install time by the csc.exe that ships with the .NET Framework,
 //  so there is no build step for you and no binary for anyone to download. The
 //  same compiler already backs Add-Type, so it is present wherever the
-//  PowerShell version ran.
+//  PowerShell version ran. GlowShared.cs (state files, settings, process
+//  control) and GlowSettings.cs (the --settings window) build into the same exe.
 //
 //  Two decisions account for most of the memory:
 //
 //    * Pure Win32, not WinForms or WPF. A blank WPF window costs ~90MB before
-//      it draws anything.
+//      it draws anything. Overlay mode never touches a WinForms type, so the
+//      assembly never loads; only --settings pays for it.
 //    * Four thin edge strips per monitor instead of one full-screen surface.
 //      On a 2256x1504 panel that is 1.2MB of ARGB instead of 12.9MB; the middle
 //      of a full-screen overlay is transparent and never used.
@@ -20,7 +22,7 @@
 //  There are two kinds of waiting, and conflating them is what made earlier
 //  versions glow constantly: a finished turn is an FYI that expires by itself,
 //  while a session blocked on a permission prompt holds the screen until it is
-//  dealt with. See GlowWanted.
+//  dealt with. They glow in different colours, and blocked wins. See Wanted.
 //
 //  Which window is focused is deliberately not consulted. Four chat tabs are one
 //  editor process and a terminal in another window is a Claude host too, so
@@ -29,14 +31,25 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Globalization;
 using System.IO;
+using System.Management;
+using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+
+// The version resource. Task Manager's Startup list and Start read the name and
+// publisher from here; without them the exe reads as junk and gets switched off.
+[assembly: AssemblyTitle("Claude Code Glow")]
+[assembly: AssemblyProduct("Claude Code Glow")]
+[assembly: AssemblyDescription("Screen-edge glow when Claude Code needs you")]
+[assembly: AssemblyCompany("claude-glow")]
 
 static class Glow
 {
@@ -69,7 +82,9 @@ static class Glow
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern ushort RegisterClassEx(ref WNDCLASSEX c);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr CreateWindowEx(int ex, string cls, string name, int style, int x, int y, int w, int h, IntPtr parent, IntPtr menu, IntPtr inst, IntPtr p);
     [DllImport("user32.dll")] static extern bool DestroyWindow(IntPtr h);
-    [DllImport("user32.dll")] static extern IntPtr DefWindowProc(IntPtr h, uint m, IntPtr w, IntPtr l);
+    // Unicode, to match RegisterClassEx: the ANSI DefWindowProc read the title
+    // in WM_NCCREATE as one byte, "c", and nothing could find the window by name.
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr DefWindowProc(IntPtr h, uint m, IntPtr w, IntPtr l);
     [DllImport("user32.dll")] static extern int GetMessage(out MSG m, IntPtr h, uint a, uint b);
     [DllImport("user32.dll")] static extern bool TranslateMessage(ref MSG m);
     [DllImport("user32.dll")] static extern IntPtr DispatchMessage(ref MSG m);
@@ -79,6 +94,8 @@ static class Glow
     [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr h);
     [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr h, IntPtr dc);
     [DllImport("user32.dll")] static extern bool UpdateLayeredWindow(IntPtr h, IntPtr dst, ref POINT pd, ref SIZE ps, IntPtr src, ref POINT psrc, int key, ref BLENDFUNCTION bf, int flags);
+    // The same call with no source: only the constant alpha changes, nothing is copied.
+    [DllImport("user32.dll", EntryPoint = "UpdateLayeredWindow")] static extern bool UpdateLayeredAlpha(IntPtr h, IntPtr dst, IntPtr pd, IntPtr ps, IntPtr src, IntPtr psrc, int key, ref BLENDFUNCTION bf, int flags);
     [DllImport("user32.dll")] static extern IntPtr LoadCursor(IntPtr h, int c);
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
     [DllImport("user32.dll")] static extern IntPtr SetTimer(IntPtr h, IntPtr id, uint ms, IntPtr proc);
@@ -90,6 +107,8 @@ static class Glow
     [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT p);
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
     [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr h);
+    [DllImport("user32.dll")] static extern bool SystemParametersInfo(uint action, uint param, ref bool value, uint ini);
     [DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleDC(IntPtr dc);
     [DllImport("gdi32.dll")] static extern bool DeleteDC(IntPtr dc);
     [DllImport("gdi32.dll")] static extern IntPtr SelectObject(IntPtr dc, IntPtr o);
@@ -97,6 +116,7 @@ static class Glow
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern bool Shell_NotifyIcon(uint msg, ref NOTIFYICONDATA d);
     [DllImport("shcore.dll")] static extern int GetDpiForMonitor(IntPtr hmon, int type, out uint dx, out uint dy);
     [DllImport("kernel32.dll")] static extern IntPtr GetModuleHandle(string n);
+    [DllImport("winmm.dll", CharSet = CharSet.Unicode)] static extern bool PlaySound(string sound, IntPtr mod, uint flags);
 
     const int WS_EX_LAYERED = 0x80000, WS_EX_TRANSPARENT = 0x20, WS_EX_TOOLWINDOW = 0x80,
               WS_EX_NOACTIVATE = 0x8000000, WS_EX_TOPMOST = 0x8;
@@ -110,38 +130,42 @@ static class Glow
                WM_TRAY = 0x8000, WM_NULL = 0x0000;
     const uint MF_STRING = 0, MF_SEPARATOR = 0x800;
     const uint TPM_RIGHTBUTTON = 0x0002;
-    const uint NIM_ADD = 0, NIM_DELETE = 2;
+    const uint NIM_ADD = 0, NIM_MODIFY = 1, NIM_DELETE = 2;
     const uint NIF_MESSAGE = 0x01, NIF_ICON = 0x02, NIF_TIP = 0x04;
+    const uint SPI_GETCLIENTAREAANIMATION = 0x1042;
+    const uint SND_ASYNC = 0x0001, SND_ALIAS = 0x10000;
     static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
     const uint SWP_NOSIZE = 0x0001, SWP_NOMOVE = 0x0002, SWP_NOACTIVATE = 0x0010;
-    static readonly IntPtr ID_POLL = (IntPtr)1, ID_FADE = (IntPtr)2;
-    const uint CMD_TEST = 100, CMD_PAUSE = 101, CMD_LOG = 102, CMD_EXIT = 103, CMD_DISMISS = 104;
+    static readonly IntPtr ID_POLL = (IntPtr)1, ID_FADE = (IntPtr)2, ID_PULSE = (IntPtr)3;
+    // CMD_EXIT is GlowState.CmdExit: the settings window's Stop posts it too.
+    const uint CMD_TEST = 100, CMD_PAUSE = 101, CMD_LOG = 102, CMD_EXIT = GlowState.CmdExit,
+               CMD_DISMISS = 104, CMD_SETTINGS = 105, CMD_ROW = 1000;
 
-    // ------------------------------------------------------------ config
-    static Color _color     = ColorTranslator.FromHtml("#FF7300");
-    static double _intensity = 0.55;
-    static int _thickness   = 42;
-    static int _fadeMs      = 180;
-    static int _pollMs      = 150;
-    // A session must wait this long before it is worth lighting the screen, so
-    // that answering straight away never flashes at you.
-    static int _graceMs = 3000;
-    // How long a finished turn is worth showing. It is an FYI, not a demand:
-    // once it has caught your eye it is spent, and an idle tab must not hold the
-    // screen. Blocked sessions ignore this and stay until they are dealt with.
-    static int _doneTtlMs      = 5000;
-    // Where the hooks leave their markers. Overridable so the tests can run
-    // against a throwaway directory: pointing them at the live one meant an
-    // interrupted run could leave a blocked marker behind, and blocked markers
-    // never expire - so the screen stays lit until someone works out why.
-    static string _stateDirArg = null;
     // ------------------------------------------------------------- state
-    static string _stateDir, _sessionDir, _flagPath, _logPath;
+    // Defaults, then settings.ini, then the command line, re-read whenever the
+    // file's timestamp moves. Grace, TTL and the rest live in here too.
+    static GlowConfig _cfg;
+    static string[] _argv;
+    static DateTime _settingsStamp;
+    // Where the hooks leave their markers. Overridable with -StateDir so the
+    // tests can run against a throwaway directory: pointing them at the live one
+    // meant an interrupted run could leave a blocked marker behind, and blocked
+    // markers never expire - so the screen stays lit until someone works out why.
+    static string _sd, _logPath;
     static readonly List<Strip> _strips = new List<Strip>();
     static WndProc _wndProc;                       // must outlive the window
     static IntPtr _owner;
-    static bool _glowOn, _paused;
+    // What is lit (None while dark) and which colour the strips are painted in.
+    // The paint outlives the glow so a fade-out keeps its colour.
+    static WaitKind _want = WaitKind.None, _shownKind = WaitKind.Blocked;
+    static bool _paused;
     static int _alpha, _targetAlpha, _fadeStep = 24;
+    static bool _pulsing;
+    static int _pulseStart;
+    static List<string> _heard;                    // visible waits already announced; null until the first tick
+    static int _soundAt = Environment.TickCount - 60000;
+    static int _tipCount = -1;
+    static readonly List<string> _menuKeys = new List<string>();
     static string _screenSig = "";
     static string _lastError = "";
     static int _errorRepeat;
@@ -150,8 +174,8 @@ static class Glow
     // ------------------------------------------------------------- strip
     sealed class Strip
     {
-        public IntPtr Hwnd, MemDC, Bitmap, OldBitmap;
-        public int X, Y, W, H;
+        public IntPtr Hwnd, MemDC, HBmp, OldBitmap;
+        public int X, Y, W, H, Edge;
 
         public void Push(byte alpha)
         {
@@ -164,6 +188,31 @@ static class Glow
             bf.Op = 0; bf.Flags = 0; bf.Alpha = alpha; bf.Format = 1;   // AC_SRC_ALPHA
             UpdateLayeredWindow(Hwnd, screen, ref dst, ref size, MemDC, ref src, 0, ref bf, ULW_ALPHA);
             ReleaseDC(IntPtr.Zero, screen);
+        }
+
+        // A breath frame: the bitmap already on screen, at a new alpha.
+        public void Breathe(byte alpha)
+        {
+            if (MemDC == IntPtr.Zero) return;
+            BLENDFUNCTION bf = new BLENDFUNCTION();
+            bf.Op = 0; bf.Flags = 0; bf.Alpha = alpha; bf.Format = 1;   // AC_SRC_ALPHA
+            UpdateLayeredAlpha(Hwnd, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, 0, ref bf, ULW_ALPHA);
+        }
+
+        // Swaps in a freshly drawn bitmap. One per strip at a time, so a colour
+        // change costs no memory.
+        public void SetBitmap(IntPtr hbmp)
+        {
+            if (MemDC == IntPtr.Zero) {
+                IntPtr screen = GetDC(IntPtr.Zero);
+                MemDC = CreateCompatibleDC(screen);
+                ReleaseDC(IntPtr.Zero, screen);
+                OldBitmap = SelectObject(MemDC, hbmp);
+            } else {
+                SelectObject(MemDC, hbmp);
+                DeleteObject(HBmp);
+            }
+            HBmp = hbmp;
         }
 
         public void Raise()
@@ -181,7 +230,7 @@ static class Glow
             // rebuilds every strip.
             if (MemDC != IntPtr.Zero) {
                 SelectObject(MemDC, OldBitmap);
-                DeleteObject(Bitmap);
+                DeleteObject(HBmp);
                 DeleteDC(MemDC);
                 MemDC = IntPtr.Zero;
             }
@@ -193,46 +242,40 @@ static class Glow
     [STAThread]
     static int Main(string[] argv)
     {
-        ParseArgs(argv);
+        _sd = GlowPaths.Resolve(GlowArgs.Value(argv, "statedir"));
+        _logPath = GlowPaths.Log(_sd);
+        if (GlowArgs.Has(argv, "settings")) return RunSettings(_sd);
+        if (GlowArgs.Has(argv, "ensure")) return Ensure(_sd);
+
+        // A hook's revival must not undo a deliberate stop. Every other start -
+        // login, the Start menu, the installer - is you asking for it, and does.
+        bool revived = GlowArgs.Has(argv, "revived");
+        if (revived && GlowState.IsStopped(_sd)) return 0;
 
         bool createdNew;
         // Namespaced by state directory: a test copy on its own directory must
         // not be turned away because the real overlay already holds the mutex.
-        string mutexName = "Local\\ClaudeCodeGlow";
-        if (!string.IsNullOrEmpty(_stateDirArg)) {
-            mutexName += "-" + Math.Abs(_stateDirArg.ToLowerInvariant().GetHashCode())
-                                   .ToString(CultureInfo.InvariantCulture);
-        }
-        _mutex = new Mutex(true, mutexName, out createdNew);
+        _mutex = new Mutex(true, GlowPaths.OverlayMutexName(_sd), out createdNew);
         if (!createdNew) return 0;
+        if (!revived) GlowState.ClearStopped(_sd);
 
-        _stateDir   = string.IsNullOrEmpty(_stateDirArg)
-            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "claude-glow")
-            : _stateDirArg;
-        _sessionDir = Path.Combine(_stateDir, "sessions");
-        _flagPath   = Path.Combine(_stateDir, "glow");
-        _logPath    = Path.Combine(_stateDir, "claude-glow.log");
-        Directory.CreateDirectory(_sessionDir);
-        try { File.WriteAllText(Path.Combine(_stateDir, "pid"), System.Diagnostics.Process.GetCurrentProcess().Id.ToString(CultureInfo.InvariantCulture)); } catch { }
+        _argv = argv;
+        _cfg = LoadConfig();
+        Directory.CreateDirectory(GlowPaths.Sessions(_sd));
+        try { File.WriteAllText(GlowPaths.Pid(_sd), Process.GetCurrentProcess().Id.ToString(CultureInfo.InvariantCulture)); } catch { }
 
         try {
             if (File.Exists(_logPath) && new FileInfo(_logPath).Length > 1024 * 1024) File.WriteAllText(_logPath, "");
         } catch { }
-        Log(string.Format(CultureInfo.InvariantCulture,
-            "start   pid {0}  color #{1:X2}{2:X2}{3:X2}  intensity {4}  thickness {5}  poll {6}ms  (native)",
-            System.Diagnostics.Process.GetCurrentProcess().Id, _color.R, _color.G, _color.B, _intensity, _thickness, _pollMs));
+        Log(string.Format(CultureInfo.InvariantCulture, "start   pid {0}  {1}  (native{2})",
+            Process.GetCurrentProcess().Id, Describe(_cfg), revived ? ", revived" : ""));
         Log(string.Format(CultureInfo.InvariantCulture,
             "        grace {0}ms; a finished turn shows for {1}ms, a block stays until dealt with",
-            _graceMs, _doneTtlMs));
+            _cfg.GraceMs, _cfg.DoneTtlMs));
 
         // Per-monitor DPI must be set before any window exists, or strips land in
         // the wrong place on mixed-DPI setups.
         try { SetProcessDpiAwarenessContext((IntPtr)(-4)); } catch { }
-
-        // Alpha per frame, where 16 is the ID_FADE timer period below - the two
-        // are one number in two places, and only this line knows it. Change the
-        // timer alone and the fade silently stops taking _fadeMs.
-        _fadeStep = Math.Max(1, (int)(255.0 / Math.Max(1.0, _fadeMs / 16.0)));
 
         _wndProc = new WndProc(Proc);
         WNDCLASSEX wc = new WNDCLASSEX();
@@ -240,15 +283,16 @@ static class Glow
         wc.lpfnWndProc = Marshal.GetFunctionPointerForDelegate(_wndProc);
         wc.hInstance = GetModuleHandle(null);
         wc.hCursor = LoadCursor(IntPtr.Zero, 32512);
-        wc.lpszClassName = "ClaudeGlowWnd";
+        wc.lpszClassName = GlowState.OwnerClass;
         RegisterClassEx(ref wc);
 
-        _owner = CreateWindowEx(0, "ClaudeGlowWnd", "claude-glow", 0, 0, 0, 0, 0,
+        // The settings window finds this one by class, title and pid to post Exit.
+        _owner = CreateWindowEx(0, GlowState.OwnerClass, GlowState.OwnerTitle, 0, 0, 0, 0, 0,
                                 IntPtr.Zero, IntPtr.Zero, wc.hInstance, IntPtr.Zero);
 
-        SyncStrips();
+        SyncStrips(true);
         AddTrayIcon();
-        SetTimer(_owner, ID_POLL, (uint)_pollMs, IntPtr.Zero);
+        SetTimer(_owner, ID_POLL, (uint)_cfg.PollMs, IntPtr.Zero);
 
         MSG msg;
         while (GetMessage(out msg, IntPtr.Zero, 0, 0) > 0) {
@@ -262,28 +306,93 @@ static class Glow
         return 0;
     }
 
-    static void ParseArgs(string[] a)
+    // Kept out of Main so JIT-compiling Main never resolves a WinForms type:
+    // overlay mode must not load System.Windows.Forms at all.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static int RunSettings(string sd) { return GlowSettings.Run(sd); }
+
+    // The hooks' self-heal: glow.cmd runs this on every on/done event. It must be
+    // cheap when the overlay is up, and it must not resurrect a deliberate stop.
+    // The new overlay is created through WMI so it is not a descendant of the
+    // hook, which Claude Code may clean up along with its children. Only this
+    // path loads System.Management.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static int Ensure(string sd)
     {
-        // Every failure here keeps the default and says nothing. A typo in the
-        // installer's argument list must not stop the overlay from starting -
-        // a slightly wrong colour is better than no glow and no window to
-        // report it from. Length - 1 because a trailing flag has no value.
-        for (int i = 0; i < a.Length - 1; i++) {
-            string k = a[i].TrimStart('-', '/').ToLowerInvariant();
-            string v = a[i + 1];
-            try {
-                switch (k) {
-                    case "color":     _color = ColorTranslator.FromHtml(v); i++; break;
-                    case "intensity": _intensity = double.Parse(v, CultureInfo.InvariantCulture); i++; break;
-                    case "thickness": _thickness = int.Parse(v, CultureInfo.InvariantCulture); i++; break;
-                    case "fadems":    _fadeMs = int.Parse(v, CultureInfo.InvariantCulture); i++; break;
-                    case "pollms":    _pollMs = Math.Max(30, int.Parse(v, CultureInfo.InvariantCulture)); i++; break;
-                    case "gracems":        _graceMs = Math.Max(0, int.Parse(v, CultureInfo.InvariantCulture)); i++; break;
-                    case "donettlms":      _doneTtlMs = Math.Max(0, int.Parse(v, CultureInfo.InvariantCulture)); i++; break;
-                    case "statedir":       _stateDirArg = v; i++; break;
+        if (GlowState.IsOverlayRunning(sd) || GlowState.IsStopped(sd)) return 0;
+        string exe = Assembly.GetExecutingAssembly().Location;
+        string args = "--revived";
+        if (!GlowPaths.IsDefault(sd)) args += " -StateDir \"" + sd + "\"";
+        try {
+            using (ManagementClass mc = new ManagementClass("Win32_Process"))
+            using (ManagementBaseObject inp = mc.GetMethodParameters("Create")) {
+                inp["CommandLine"] = "\"" + exe + "\" " + args;
+                inp["CurrentDirectory"] = Path.GetDirectoryName(exe);
+                using (ManagementBaseObject outp = mc.InvokeMethod("Create", inp, null)) {
+                    uint rc = Convert.ToUInt32(outp["ReturnValue"], CultureInfo.InvariantCulture);
+                    if (rc == 0) return 0;
+                    Log("ERROR   ensure: Win32_Process.Create returned " + rc.ToString(CultureInfo.InvariantCulture));
                 }
-            } catch { }
+            }
+        } catch (Exception ex) {
+            Log("ERROR   ensure: " + ex.Message);
         }
+        // Through the shell, never UseShellExecute=false: that inherits every
+        // handle, and this process holds Claude Code's hook pipes (cmd's start
+        // passes them on), so the hook would wait for the overlay to exit.
+        // ponytail: the shell route leaves it a child of this process; fine unless
+        // Claude Code reaps its hook's descendants.
+        try {
+            ProcessStartInfo psi = new ProcessStartInfo(exe, args);
+            psi.UseShellExecute = true;
+            Process.Start(psi);
+        } catch (Exception ex) { Log("ERROR   ensure fallback: " + ex.Message); }
+        return 0;
+    }
+
+    static GlowConfig LoadConfig()
+    {
+        // The stamp is taken first: a write that lands mid-read moves it again,
+        // and the next tick re-reads.
+        _settingsStamp = SettingsStamp();
+        GlowConfig c = GlowConfig.Load(GlowPaths.Settings(_sd));
+        c.ApplyArgs(_argv);
+        // "NaN" parses as a double and survives GlowConfig's clamp. A bad value
+        // keeps the default, as every other key does.
+        if (double.IsNaN(c.Intensity)) c.Intensity = new GlowConfig().Intensity;
+        _fadeStep = FadeStep(c);
+        return c;
+    }
+
+    static DateTime SettingsStamp()
+    {
+        try { return File.GetLastWriteTimeUtc(GlowPaths.Settings(_sd)); } catch { return DateTime.MinValue; }
+    }
+
+    // Alpha per frame, where 16 is the ID_FADE timer period - the two are one
+    // number in two places, and only this line knows it. Change the timer alone
+    // and the fade silently stops taking FadeMs.
+    static int FadeStep(GlowConfig c) { return Math.Max(1, (int)(255.0 / Math.Max(1.0, c.FadeMs / 16.0))); }
+
+    static string Describe(GlowConfig c)
+    {
+        return string.Format(CultureInfo.InvariantCulture,
+            "blocked {0}  done {1}  intensity {2}  thickness {3}  pulse {4}  sound {5}/{6}  poll {7}ms",
+            GlowConfig.Hex(c.BlockedColor), GlowConfig.Hex(c.DoneColor), c.Intensity, c.Thickness,
+            c.Pulse ? "on" : "off", c.SoundBlocked ? "on" : "off", c.SoundDone ? "on" : "off", c.PollMs);
+    }
+
+    static void ReloadIfChanged()
+    {
+        if (SettingsStamp() == _settingsStamp) return;
+        int poll = _cfg.PollMs;
+        _cfg = LoadConfig();
+        Log("config  " + Describe(_cfg));
+        if (_cfg.PollMs != poll) SetTimer(_owner, ID_POLL, (uint)_cfg.PollMs, IntPtr.Zero);
+        // Straight away, not on the every-13th-tick path: you are watching the
+        // edges while you drag the slider.
+        SyncStrips(true);
+        SetTrayIcon();
     }
 
     // ------------------------------------------------------------ windows
@@ -299,16 +408,20 @@ static class Glow
         return sb.ToString();
     }
 
-    static void SyncStrips()
+    static void SyncStrips(bool force)
     {
         string sig = ScreenSignature();
-        if (sig == _screenSig) return;
+        bool moved = sig != _screenSig;
+        if (!force && !moved) return;
         _screenSig = sig;
 
-        foreach (Strip s in _strips) s.Dispose();
+        // Build the new set before dropping the old, so a lit screen never
+        // blinks dark for a frame.
+        List<Strip> old = new List<Strip>(_strips);
         _strips.Clear();
 
         IntPtr inst = GetModuleHandle(null);
+        Color color = ColorFor(_shownKind);
         int monitors = 0;
         EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero,
             delegate (IntPtr hm, IntPtr hdc, ref RECT r, IntPtr d) {
@@ -319,59 +432,62 @@ static class Glow
                 // size on a high-DPI laptop panel as on the external beside it.
                 double scale = 1.0;
                 try { uint dx, dy; if (GetDpiForMonitor(hm, 0, out dx, out dy) == 0 && dx > 0) scale = dx / 96.0; } catch { }
-                int t = Math.Max(1, (int)Math.Round(_thickness * scale));
+                int t = Math.Max(1, (int)Math.Round(_cfg.Thickness * scale));
                 t = Math.Min(t, Math.Max(1, Math.Min(w, h) / 2));
 
                 // Four thin strips, not one full-screen surface. Corners are where
                 // two strips overlap and blend brighter, which is what a real edge
                 // glow does.
-                _strips.Add(MakeStrip(inst, r.L,         r.T,         w, t, t, 0));
-                _strips.Add(MakeStrip(inst, r.L,         r.B - t,     w, t, t, 1));
-                _strips.Add(MakeStrip(inst, r.L,         r.T,         t, h, t, 2));
-                _strips.Add(MakeStrip(inst, r.R - t,     r.T,         t, h, t, 3));
+                _strips.Add(MakeStrip(inst, r.L,     r.T,     w, t, 0, color));
+                _strips.Add(MakeStrip(inst, r.L,     r.B - t, w, t, 1, color));
+                _strips.Add(MakeStrip(inst, r.L,     r.T,     t, h, 2, color));
+                _strips.Add(MakeStrip(inst, r.R - t, r.T,     t, h, 3, color));
                 return true;
             }, IntPtr.Zero);
 
-        byte a = (byte)_alpha;
+        byte a = (byte)DisplayAlpha();
         foreach (Strip s in _strips) { s.Push(a); s.Raise(); }
-        Log(string.Format(CultureInfo.InvariantCulture,
+        foreach (Strip s in old) s.Dispose();
+        // A settings change rebuilds too, many times a second while a slider is
+        // dragged; only a real layout change is worth a line.
+        if (moved) Log(string.Format(CultureInfo.InvariantCulture,
             "screens {0} monitor(s), {1} strips for {2}", monitors, _strips.Count, sig));
     }
 
     // edge: 0 top, 1 bottom, 2 left, 3 right
-    static Strip MakeStrip(IntPtr inst, int x, int y, int w, int h, int t, int edge)
+    static Strip MakeStrip(IntPtr inst, int x, int y, int w, int h, int edge, Color color)
     {
         Strip s = new Strip();
-        s.X = x; s.Y = y; s.W = w; s.H = h;
+        s.X = x; s.Y = y; s.W = w; s.H = h; s.Edge = edge;
         s.Hwnd = CreateWindowEx(
             WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
-            "ClaudeGlowWnd", "", WS_POPUP | WS_VISIBLE, x, y, w, h, IntPtr.Zero, IntPtr.Zero, inst, IntPtr.Zero);
+            GlowState.OwnerClass, "", WS_POPUP | WS_VISIBLE, x, y, w, h, IntPtr.Zero, IntPtr.Zero, inst, IntPtr.Zero);
+        Paint(s, color);
+        return s;
+    }
 
-        byte peak = (byte)Math.Round(255 * Math.Max(0.0, Math.Min(1.0, _intensity)));
-        Color edgeC = Color.FromArgb(peak, _color);
-        Color midC  = Color.FromArgb((int)(peak * 0.30), _color);
-        Color zero  = Color.FromArgb(0, _color);
+    static void Paint(Strip s, Color color)
+    {
+        byte peak = (byte)Math.Round(255 * Math.Max(0.0, Math.Min(1.0, _cfg.Intensity)));
+        Color edgeC = Color.FromArgb(peak, color);
+        Color midC  = Color.FromArgb((int)(peak * 0.30), color);
+        Color zero  = Color.FromArgb(0, color);
 
-        using (Bitmap bmp = new Bitmap(w, h, PixelFormat.Format32bppArgb)) {
+        using (Bitmap bmp = new Bitmap(s.W, s.H, PixelFormat.Format32bppArgb)) {
             using (Graphics g = Graphics.FromImage(bmp)) {
                 g.CompositingMode = CompositingMode.SourceOver;
                 g.Clear(Color.FromArgb(0, 0, 0, 0));
                 float angle = 0f;
-                if (edge == 0) angle = 90f;
-                else if (edge == 1) angle = 270f;
-                else if (edge == 2) angle = 0f;
+                if (s.Edge == 0) angle = 90f;
+                else if (s.Edge == 1) angle = 270f;
+                else if (s.Edge == 2) angle = 0f;
                 else angle = 180f;
-                Band(g, new Rectangle(0, 0, w, h), edgeC, midC, zero, angle);
+                Band(g, new Rectangle(0, 0, s.W, s.H), edgeC, midC, zero, angle);
             }
-            IntPtr screen = GetDC(IntPtr.Zero);
-            s.MemDC = CreateCompatibleDC(screen);
             // A zero-alpha background yields the premultiplied ARGB DIB that
             // UpdateLayeredWindow requires; get this wrong and it draws nothing.
-            s.Bitmap = bmp.GetHbitmap(Color.FromArgb(0));
-            s.OldBitmap = SelectObject(s.MemDC, s.Bitmap);
-            ReleaseDC(IntPtr.Zero, screen);
+            s.SetBitmap(bmp.GetHbitmap(Color.FromArgb(0)));
         }
-        return s;
     }
 
     static void Band(Graphics g, Rectangle r, Color a, Color m, Color z, float angle)
@@ -390,107 +506,207 @@ static class Glow
     }
 
     // --------------------------------------------------------------- glow
-    static bool GlowWanted()
+    static Color ColorFor(WaitKind k) { return k == WaitKind.Done ? _cfg.DoneColor : _cfg.BlockedColor; }
+    static string KindName(WaitKind k) { return k == WaitKind.Done ? "answer ready" : "blocked"; }
+
+    const int FromSessions = 0, FromFlag = 1, FromPreview = 2;
+
+    // The preview (the settings window, while you adjust) beats everything, even
+    // a pause: you need to see what you are choosing. Then a pause, then the
+    // manual flag, then the sessions themselves, where blocked beats answer ready.
+    static WaitKind Wanted(List<WaitingSession> list, bool paused, DateTime now, out int source)
     {
-        if (_paused) return false;
-        // The manual flag is a deliberate test, so it lights up at once.
-        try { if (File.Exists(_flagPath)) return true; } catch { }
-
-        DateTime now = DateTime.UtcNow;
-        bool wanted = false;
-        List<string> spent = null;
-
-        try {
-            foreach (string f in Directory.EnumerateFiles(_sessionDir)) {
-                double age;
-                // The launcher writes the file the moment the session starts
-                // waiting, so its timestamp is how long it has been waiting.
-                try { age = (now - File.GetLastWriteTimeUtc(f)).TotalMilliseconds; } catch { continue; }
-                if (age < _graceMs) continue;
-
-                if (!f.EndsWith(".done", StringComparison.OrdinalIgnoreCase)) {
-                    wanted = true;              // blocked: holds the screen
-                    continue;
-                }
-                if (age < _graceMs + _doneTtlMs) { wanted = true; continue; }
-
-                // A finished turn you did not come back for. Drop it, or an idle
-                // tab would keep the directory non-empty forever.
-                if (spent == null) spent = new List<string>();
-                spent.Add(f);
-            }
-        } catch { }
-
-        if (spent != null) foreach (string f in spent) { try { File.Delete(f); } catch { } }
-        return wanted;
+        source = FromPreview;
+        WaitKind k = GlowState.ReadPreview(_sd, now);
+        if (k != WaitKind.None) return k;
+        source = FromSessions;
+        if (paused) return WaitKind.None;
+        k = GlowState.ReadFlag(_sd);
+        if (k != WaitKind.None) { source = FromFlag; return k; }
+        foreach (WaitingSession s in list) if (s.Visible && s.Kind > k) k = s.Kind;
+        return k;
     }
 
-    static void ClearFlags()
+    static void SetGlow(WaitKind want, int source, List<WaitingSession> list)
     {
-        // Only ever called because you asked for it from the tray. It clears
-        // every waiting session at once, which also sweeps up files left by a
-        // session that died before its SessionEnd hook could run.
-        try { if (File.Exists(_flagPath)) File.Delete(_flagPath); } catch { }
-        try { foreach (string f in Directory.GetFiles(_sessionDir)) { try { File.Delete(f); } catch { } } } catch { }
-    }
-
-    static void SetGlow(bool on)
-    {
-        if (_glowOn == on) return;
-        _glowOn = on;
-        if (on) {
-            string who = "(manual flag)";
-            try {
-                string[] f = Directory.GetFiles(_sessionDir);
-                if (f.Length > 0) {
-                    string[] names = new string[f.Length];
-                    for (int i = 0; i < f.Length; i++) {
-                        string n = Path.GetFileName(f[i]);
-                        names[i] = n.EndsWith(".done", StringComparison.OrdinalIgnoreCase)
-                            ? Path.GetFileNameWithoutExtension(n) + " (answer ready)"
-                            : n + " (blocked)";
-                    }
-                    who = string.Join(", ", names);
-                }
-            } catch { }
-            Log("glow    ON   waiting: " + who);
-        } else {
+        if (want == _want) return;
+        WaitKind was = _want;
+        _want = want;
+        StopPulse();
+        if (want == WaitKind.None) {
             Log("glow    off");
+            _targetAlpha = 0;
+        } else {
+            if (want != _shownKind) {
+                // Instant: repaint in place at the current alpha, no fade through dark.
+                _shownKind = want;
+                Color c = ColorFor(want);
+                foreach (Strip s in _strips) Paint(s, c);
+                PushAll();
+            }
+            Log((was == WaitKind.None ? "glow    ON   " : "glow    now  ") + KindName(want) + "  " + Who(source, list));
+            if (was == WaitKind.None) { foreach (Strip st in _strips) st.Raise(); }
+            _targetAlpha = 255;
         }
-        if (on) { foreach (Strip st in _strips) st.Raise(); }
-        _targetAlpha = on ? 255 : 0;
         SetTimer(_owner, ID_FADE, 16, IntPtr.Zero);
+    }
+
+    static string Who(int source, List<WaitingSession> list)
+    {
+        if (source == FromPreview) return "(preview)";
+        if (source == FromFlag) return "(manual flag)";
+        StringBuilder sb = new StringBuilder("waiting: ");
+        bool any = false;
+        foreach (WaitingSession s in list) {
+            if (!s.Visible) continue;
+            if (any) sb.Append(", ");
+            sb.Append(s.Name).Append(" (").Append(KindName(s.Kind)).Append(')');
+            any = true;
+        }
+        return sb.ToString();
+    }
+
+    // What the strips show right now: the fade level, times the breath.
+    static int DisplayAlpha()
+    {
+        if (!_pulsing) return _alpha;
+        double t = unchecked(Environment.TickCount - _pulseStart) / (double)_cfg.PulseMs;
+        return (int)Math.Round(_alpha * (0.75 + 0.25 * Math.Cos(2 * Math.PI * t)));
+    }
+
+    static void PushAll()
+    {
+        byte a = (byte)DisplayAlpha();
+        foreach (Strip s in _strips) s.Push(a);
     }
 
     static void FadeTick()
     {
-        if (_alpha == _targetAlpha) { KillTimer(_owner, ID_FADE); return; }
-        _alpha = _targetAlpha > _alpha
-            ? Math.Min(_targetAlpha, _alpha + _fadeStep)
-            : Math.Max(_targetAlpha, _alpha - _fadeStep);
-        byte a = (byte)_alpha;
-        foreach (Strip s in _strips) s.Push(a);
+        if (_alpha != _targetAlpha) {
+            _alpha = _targetAlpha > _alpha
+                ? Math.Min(_targetAlpha, _alpha + _fadeStep)
+                : Math.Max(_targetAlpha, _alpha - _fadeStep);
+            PushAll();
+        }
         if (_alpha == _targetAlpha) KillTimer(_owner, ID_FADE);
     }
 
+    // ------------------------------------------------------------- pulse
+    // A slow breath while blocked, so "needs you" reads by motion as well as
+    // colour. Answer ready stays steady: it only shows for a few seconds. The
+    // ~30fps timer exists only while breathing; idle cost is unchanged.
+    static void UpdatePulse()
+    {
+        bool want = _want == WaitKind.Blocked && _cfg.Pulse && _targetAlpha == 255
+                    && (_pulsing || _alpha == 255)          // starts once the fade-in lands
+                    && AnimationsOn();
+        if (want == _pulsing) return;
+        if (!want) { StopPulse(); return; }
+        _pulsing = true;
+        _pulseStart = Environment.TickCount;
+        SetTimer(_owner, ID_PULSE, 33, IntPtr.Zero);
+    }
+
+    // Folds the breath into the fade level, so whatever comes next - fade out,
+    // a colour change, pulse switched off - eases on from where it was.
+    static void StopPulse()
+    {
+        if (!_pulsing) return;
+        _alpha = DisplayAlpha();
+        _pulsing = false;
+        KillTimer(_owner, ID_PULSE);
+        SetTimer(_owner, ID_FADE, 16, IntPtr.Zero);
+    }
+
+    // Settings > Accessibility > Animation effects. Off means hold still.
+    static bool AnimationsOn()
+    {
+        bool on = true;
+        try { if (!SystemParametersInfo(SPI_GETCLIENTAREAANIMATION, 0, ref on, 0)) on = true; } catch { }
+        return on;
+    }
+
+    // ------------------------------------------------------------- pause
+    // A file holding the UTC time it ends, shared with the settings window.
+    static bool CheckPause(DateTime now)
+    {
+        DateTime? until = GlowState.PausedUntil(_sd, now);
+        bool paused = until != null, ended = false;
+        if (!paused) {
+            string p = GlowPaths.Paused(_sd);
+            try {
+                // Older than a second: an expired pause, not one being written
+                // this instant and read back empty.
+                if (File.Exists(p) && (now - File.GetLastWriteTimeUtc(p)).TotalMilliseconds > 1000) {
+                    GlowState.Resume(_sd);
+                    ended = true;
+                }
+            } catch { }
+        }
+        if (ended) Log("resumed (pause ended)");
+        else if (paused != _paused)
+            Log(paused ? "paused  until " + until.Value.ToLocalTime().ToString("HH:mm", CultureInfo.InvariantCulture) : "resumed");
+        _paused = paused;
+        return paused;
+    }
+
+    // ------------------------------------------------------------- sound
+    // Once per wait, when it crosses the grace. Several crossing together make
+    // one sound. A session that stops waiting and starts again is a new wait.
+    // Nothing for the flag or the preview, and nothing while paused.
+    static void Sound(List<WaitingSession> list, bool paused)
+    {
+        List<string> visible = new List<string>();
+        WaitKind fresh = WaitKind.None;
+        foreach (WaitingSession s in list) {
+            if (!s.Visible) continue;
+            string id = s.Kind == WaitKind.Done ? s.Key + ".done" : s.Key;
+            visible.Add(id);
+            if (_heard == null || _heard.Contains(id)) continue;
+            bool on = s.Kind == WaitKind.Done ? _cfg.SoundDone : _cfg.SoundBlocked;
+            if (on && s.Kind > fresh) fresh = s.Kind;
+        }
+        // The first tick only learns what was already waiting: restarting the
+        // overlay must not announce old news.
+        bool first = _heard == null;
+        _heard = visible;
+        if (first || paused || fresh == WaitKind.None) return;
+        int t = Environment.TickCount;
+        if (unchecked(t - _soundAt) < 2000) return;
+        _soundAt = t;
+        PlaySound("Notification.Default", IntPtr.Zero, SND_ALIAS | SND_ASYNC);
+        Log("sound   " + KindName(fresh));
+    }
+
+    // -------------------------------------------------------------- tick
     static int _tick;
 
     static void PollTick()
     {
         try {
+            ReloadIfChanged();
             // Monitors are hotplugged about once a day, not seven times a second.
-            if ((_tick % 13) == 0) SyncStrips();
+            if ((_tick % 13) == 0) SyncStrips(false);
             // Anything that raises itself topmost later - the taskbar
             // reappearing, another overlay - would otherwise cover the bands
             // until the next on/off cycle.
-            if (_glowOn && (_tick % 13) == 6) { foreach (Strip st in _strips) st.Raise(); }
+            if (_want != WaitKind.None && (_tick % 13) == 6) { foreach (Strip st in _strips) st.Raise(); }
             _tick++;
 
-            // Nothing here clears anything. Which app is frontmost says nothing
+            // Nothing here clears a session. Which app is frontmost says nothing
             // about which session you looked at - four Claude tabs in one editor
             // are one process - so a glow can only be cleared by that session
-            // getting a prompt, or by you dismissing it from the tray.
-            SetGlow(GlowWanted());
+            // getting a prompt, or by you dismissing it.
+            DateTime now = DateTime.UtcNow;
+            GlowState.SweepSpent(_sd, _cfg, now);
+            List<WaitingSession> list = GlowState.ListSessions(_sd, _cfg, now);
+            bool paused = CheckPause(now);
+            Sound(list, paused);
+            UpdateTip(list.Count);
+            int source;
+            WaitKind want = Wanted(list, paused, now, out source);
+            SetGlow(want, source, list);
+            UpdatePulse();
 
             if (_errorRepeat > 0) {
                 Log(string.Format(CultureInfo.InvariantCulture,
@@ -514,15 +730,41 @@ static class Glow
         _nid.uID = 1;
         _nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
         _nid.uCallbackMessage = WM_TRAY;
+        _nid.hIcon = DrawDot(_cfg.BlockedColor);
+        _tipCount = 0;
+        _nid.szTip = Tip(0);
+        _trayAdded = Shell_NotifyIcon(NIM_ADD, ref _nid);
+    }
+
+    static IntPtr DrawDot(Color c)
+    {
         using (Bitmap bmp = new Bitmap(16, 16))
         using (Graphics g = Graphics.FromImage(bmp)) {
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.Clear(Color.Transparent);
-            using (SolidBrush b = new SolidBrush(_color)) g.FillEllipse(b, 1, 1, 14, 14);
-            _nid.hIcon = bmp.GetHicon();
+            using (SolidBrush b = new SolidBrush(c)) g.FillEllipse(b, 1, 1, 14, 14);
+            return bmp.GetHicon();
         }
-        _nid.szTip = "claude-glow — left-click to dismiss";
-        _trayAdded = Shell_NotifyIcon(NIM_ADD, ref _nid);
+    }
+
+    // The dot is the blocked colour, so it follows the settings.
+    static void SetTrayIcon()
+    {
+        if (!_trayAdded) return;
+        IntPtr old = _nid.hIcon;
+        _nid.hIcon = DrawDot(_cfg.BlockedColor);
+        Shell_NotifyIcon(NIM_MODIFY, ref _nid);
+        DestroyIcon(old);
+    }
+
+    static string Tip(int n) { return "Claude Code Glow · " + n.ToString(CultureInfo.InvariantCulture) + " waiting"; }
+
+    static void UpdateTip(int n)
+    {
+        if (n == _tipCount || !_trayAdded) return;
+        _tipCount = n;
+        _nid.szTip = Tip(n);
+        Shell_NotifyIcon(NIM_MODIFY, ref _nid);
     }
 
     static void RemoveTrayIcon()
@@ -532,12 +774,29 @@ static class Glow
         _trayAdded = false;
     }
 
+    static string Ago(TimeSpan t)
+    {
+        int s = (int)t.TotalSeconds;
+        if (s < 60) return s.ToString(CultureInfo.InvariantCulture) + "s";
+        if (s < 3600) return string.Format(CultureInfo.InvariantCulture, "{0}m {1}s", s / 60, s % 60);
+        return string.Format(CultureInfo.InvariantCulture, "{0}h {1}m", s / 3600, s / 60 % 60);
+    }
+
     static void ShowMenu()
     {
+        DateTime now = DateTime.UtcNow;
         IntPtr menu = CreatePopupMenu();
+        AppendMenu(menu, MF_STRING, CMD_SETTINGS, "Settings…");
+        // One row per waiting session; clicking one dismisses just that one.
+        _menuKeys.Clear();
+        foreach (WaitingSession s in GlowState.ListSessions(_sd, _cfg, now)) {
+            AppendMenu(menu, MF_STRING, CMD_ROW + (uint)_menuKeys.Count,
+                s.Name.Replace("&", "&&") + " · " + KindName(s.Kind) + " " + Ago(s.Age));
+            _menuKeys.Add(s.Key);
+        }
         AppendMenu(menu, MF_STRING, CMD_DISMISS, "Dismiss all");
-        AppendMenu(menu, MF_STRING, CMD_TEST, "Test glow");
-        AppendMenu(menu, MF_STRING, CMD_PAUSE, _paused ? "Resume" : "Pause");
+        AppendMenu(menu, MF_STRING, CMD_TEST, "Show on screen");
+        AppendMenu(menu, MF_STRING, CMD_PAUSE, GlowState.PausedUntil(_sd, now) != null ? "Resume" : "Pause for 1 hour");
         AppendMenu(menu, MF_STRING, CMD_LOG, "Open log");
         AppendMenu(menu, MF_SEPARATOR, 0, null);
         AppendMenu(menu, MF_STRING, CMD_EXIT, "Exit");
@@ -555,23 +814,45 @@ static class Glow
     static void OnCommand(uint id)
     {
         switch (id) {
+            case CMD_SETTINGS:
+                try {
+                    string args = "--settings";
+                    if (!GlowPaths.IsDefault(_sd)) args += " -StateDir \"" + _sd + "\"";
+                    ProcessStartInfo psi = new ProcessStartInfo(Assembly.GetExecutingAssembly().Location, args);
+                    psi.UseShellExecute = true;          // inherits none of our handles
+                    Process.Start(psi);
+                } catch (Exception ex) { LogError("settings: " + ex.Message); }
+                break;
             case CMD_DISMISS:
                 Log("tray    dismissed by hand");
-                ClearFlags();
+                GlowState.DismissAll(_sd);
                 break;
             case CMD_TEST:
-                try { File.WriteAllText(_flagPath, ""); } catch { }
+                try { File.WriteAllText(GlowPaths.Flag(_sd), ""); } catch { }
                 break;
             case CMD_PAUSE:
-                _paused = !_paused;
-                Log("tray    " + (_paused ? "paused" : "resumed"));
+                // The next tick sees the file and logs the change.
+                try {
+                    if (GlowState.PausedUntil(_sd, DateTime.UtcNow) != null) GlowState.Resume(_sd);
+                    else GlowState.PauseFor(_sd, TimeSpan.FromHours(1));
+                } catch (Exception ex) { LogError("pause: " + ex.Message); }
                 break;
             case CMD_LOG:
-                try { if (File.Exists(_logPath)) System.Diagnostics.Process.Start("notepad.exe", "\"" + _logPath + "\""); } catch { }
+                try { if (File.Exists(_logPath)) Process.Start("notepad.exe", "\"" + _logPath + "\""); } catch { }
                 break;
             case CMD_EXIT:
-                Log("exit    from tray menu");
+                // Tray Exit and the window's Stop both land here. Either is you
+                // turning it off on purpose, so the hooks must not revive it.
+                GlowState.MarkStopped(_sd);
+                Log("exit    stopped on purpose (tray Exit or Stop)");
                 PostQuitMessage(0);
+                break;
+            default:
+                if (id >= CMD_ROW && id - CMD_ROW < _menuKeys.Count) {
+                    string key = _menuKeys[(int)(id - CMD_ROW)];
+                    Log("tray    dismissed " + key);
+                    GlowState.Dismiss(_sd, key);
+                }
                 break;
         }
     }
@@ -583,19 +864,20 @@ static class Glow
             case WM_TIMER:
                 if (w == ID_POLL) { PollTick(); return IntPtr.Zero; }
                 if (w == ID_FADE) { FadeTick(); return IntPtr.Zero; }
+                if (w == ID_PULSE) { byte a = (byte)DisplayAlpha(); foreach (Strip s in _strips) s.Breathe(a); return IntPtr.Zero; }
                 break;
             case WM_TRAY:
                 uint ev = (uint)l.ToInt64();
                 // Left-click is the quick "yes, I have seen all of it" gesture;
                 // right-click opens the menu.
-                if (ev == WM_LBUTTONUP) { Log("tray    dismissed by click"); ClearFlags(); return IntPtr.Zero; }
+                if (ev == WM_LBUTTONUP) { Log("tray    dismissed by click"); GlowState.DismissAll(_sd); return IntPtr.Zero; }
                 if (ev == WM_RBUTTONUP) { ShowMenu(); return IntPtr.Zero; }
                 break;
             case WM_COMMAND:
                 OnCommand((uint)(w.ToInt64() & 0xFFFF));
                 return IntPtr.Zero;
             case WM_DISPLAYCHANGE:
-                _screenSig = "";                 // force a rebuild on the next tick
+                _screenSig = "";                 // rebuild on the next sync tick, once the layout settles
                 return IntPtr.Zero;
             case WM_DESTROY:
                 // Only the owner window ending means the app is ending. Every
