@@ -289,7 +289,199 @@ $shBytes = [System.IO.File]::ReadAllBytes($L.Sh)
 Assert 'glow.sh has LF line endings' (-not ($shBytes -contains [byte] 13))
 Assert 'glow.sh has no BOM' (-not ($shBytes[0] -eq 0xEF -and $shBytes[1] -eq 0xBB -and $shBytes[2] -eq 0xBF))
 
+# --- the project in the marker ---------------------------------------------
+# The waiting list names each session by its project, read from the marker's one
+# line. A project path is user data: it must reach the file unmangled, and the
+# marker must appear whatever the path holds, or that session never glows.
+Write-Host 'glow.cmd records the project'
+# %x% would vanish if cmd re-expanded the value, ^ if it re-parsed it, and ! if
+# it ran delayed expansion over it - which "set pd=%CLAUDE_PROJECT_DIR%" does.
+$nasty = 'C:\t\a b & c (1) ! %x% ^y'
+Invoke-Session 'sess-proj' 'on' $nasty
+$marker = Join-Path $sessions 'sess-proj'
+Assert 'on creates the marker'                      (Test-Path -LiteralPath $marker)
+Assert '  holding the path, every character intact' ((Get-Content -LiteralPath $marker -TotalCount 1) -eq $nasty)
+Invoke-Session 'sess-proj' 'done' 'C:\a!b!c\%PATH%\^^x'
+Assert 'done records it too, even a !pair! and %PATH%' (
+    (Get-Content -LiteralPath "$marker.done" -TotalCount 1) -eq 'C:\a!b!c\%PATH%\^^x')
+Invoke-Session 'sess-proj' 'off' ''
+Invoke-Session 'sess-proj' 'on' ''
+Assert 'no CLAUDE_PROJECT_DIR still creates the marker' (Test-Path -LiteralPath $marker)
+Assert '  with an empty line'                           ([System.IO.File]::ReadAllText($marker).Trim() -eq '')
+Invoke-Session 'sess-proj' 'off' ''
+# Written in the console's OEM code page, so characters outside it become '?'.
+# Display only: what matters is that the marker exists.
+Invoke-Session 'sess-proj' 'on' "C:\t\caf$([char] 0xE9) $([char] 0x65E5)$([char] 0x672C)"
+Assert 'a non-ASCII path still creates the marker' (Test-Path -LiteralPath $marker)
+Invoke-Session 'sess-proj' 'off' ''
+
+# glow.sh is the WSL twin. Git for Windows' sh runs it well enough to check the
+# marker; without one, skip.
+$sh = Get-Command sh -ErrorAction SilentlyContinue
+if ($sh) {
+    $prevSid = $env:CLAUDE_CODE_SESSION_ID; $prevPd = $env:CLAUDE_PROJECT_DIR
+    $env:CLAUDE_CODE_SESSION_ID = 'sess-sh'; $env:CLAUDE_PROJECT_DIR = '/home/u/my proj'
+    try { & $sh.Source ($L.Sh -replace '\\', '/') 'on' 2>&1 | Out-Null }
+    finally {
+        if ($null -eq $prevSid) { Remove-Item Env:\CLAUDE_CODE_SESSION_ID } else { $env:CLAUDE_CODE_SESSION_ID = $prevSid }
+        if ($null -eq $prevPd)  { Remove-Item Env:\CLAUDE_PROJECT_DIR }     else { $env:CLAUDE_PROJECT_DIR = $prevPd }
+    }
+    Assert 'glow.sh records the project too' (
+        (Get-Content -LiteralPath (Join-Path $sessions 'sess-sh') -TotalCount 1 -ErrorAction SilentlyContinue) -eq '/home/u/my proj')
+    Remove-Item -LiteralPath (Join-Path $sessions 'sess-sh') -Force -ErrorAction SilentlyContinue
+} else {
+    Write-Host '  skip glow.sh run (no sh on PATH)'
+}
+
 Remove-Item $stateDir -Recurse -Force -ErrorAction SilentlyContinue
+
+# --- self-heal --------------------------------------------------------------
+# A real Glow.exe beside a real launcher, as install leaves them, in a temp dir.
+# Only processes started from exes inside it are ever stopped.
+Write-Host 'self-heal'
+$heal     = Join-Path $env:TEMP "claude-glow-heal-$PID"
+$decoyDir = Join-Path $heal 'decoy'
+Remove-Item $heal -Recurse -Force -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Path $decoyDir -Force | Out-Null
+$H        = Write-GlowLauncher -StateDir $heal
+$healExe  = Build-GlowExe -SourcePath (Join-Path $PSScriptRoot 'Glow.cs') -OutputPath (Join-Path $heal 'Glow.exe')
+$decoyExe = Join-Path $decoyDir 'Glow.exe'
+if (-not $healExe) { Write-Host '  FAIL could not compile Glow.cs' -ForegroundColor Red; exit 1 }
+Copy-Item -LiteralPath $healExe -Destination $decoyExe
+
+function Get-Overlay {
+    param([string] $Exe)
+    @(Get-Process -Name Glow -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Exe })
+}
+# Polls until a Glow.exe from $Exe is running, or the time is up.
+function Wait-Overlay {
+    param([string] $Exe, [double] $Seconds = 3)
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    do {
+        $p = Get-Overlay $Exe
+        if ($p.Count) { return $p }
+        Start-Sleep -Milliseconds 100
+    } while ($sw.Elapsed.TotalSeconds -lt $Seconds)
+    return @()
+}
+function Invoke-Heal {
+    param([string] $Action)
+    # No pipes. start hands every inheritable handle cmd holds to Glow.exe, so
+    # reading cmd's output would wait until the overlay exits.
+    $psi = New-Object System.Diagnostics.ProcessStartInfo 'cmd.exe', ('/c "{0}" {1}' -f $H.Cmd, $Action)
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.EnvironmentVariables['CLAUDE_CODE_SESSION_ID'] = 'sess-heal'
+    $p = [System.Diagnostics.Process]::Start($psi)
+    $p.WaitForExit()
+    # Gone long before the overlay's 3 s grace, so nothing ever lights the screen.
+    Get-ChildItem -LiteralPath (Join-Path $heal 'sessions') -File -ErrorAction SilentlyContinue |
+        Remove-Item -Force -ErrorAction SilentlyContinue
+}
+
+try {
+    $stoppedFile = Join-Path $heal 'stopped'
+    Set-Content -LiteralPath $stoppedFile -Value ''
+    Invoke-Heal 'on'; Invoke-Heal 'done'
+    Assert 'with stopped present, on and done start nothing' ((Wait-Overlay $healExe).Count -eq 0)
+    Remove-Item -LiteralPath $stoppedFile -Force
+
+    Invoke-Heal 'off'; Invoke-Heal 'end'
+    Assert 'off and end never start one' ((Wait-Overlay $healExe).Count -eq 0)
+
+    Invoke-Heal 'on'
+    $up = @(Wait-Overlay $healExe)
+    Assert 'on with no overlay brings one up within 3 s' ($up.Count -eq 1)
+    $pidFile = Join-Path $heal 'pid'
+    $deadline = (Get-Date).AddSeconds(2)
+    while (-not (Test-Path -LiteralPath $pidFile) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 50 }
+    $overlayPid = if (Test-Path -LiteralPath $pidFile) { [int] (Get-Content -LiteralPath $pidFile -Raw).Trim() } else { 0 }
+    Assert '  on this state dir (its pid file names it)' ($up.Count -eq 1 -and $overlayPid -eq $up[0].Id)
+    foreach ($p in $up) {
+        Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+        Wait-Process -Id $p.Id -Timeout 5 -ErrorAction SilentlyContinue
+    }
+
+    Invoke-Heal 'done'
+    $up = @(Wait-Overlay $healExe)
+    Assert 'done brings one up too' ($up.Count -eq 1)
+    Invoke-Heal 'on'
+    # The second launch exits at once on the overlay's mutex.
+    $deadline = (Get-Date).AddSeconds(2)
+    do { Start-Sleep -Milliseconds 200; $now = @(Get-Overlay $healExe) } while ($now.Count -gt 1 -and (Get-Date) -lt $deadline)
+    Assert 'a running overlay is never duplicated' ($now.Count -eq 1 -and $now[0].Id -eq $up[0].Id)
+
+    # --- Stop-GlowProcesses: what install and uninstall run before touching
+    # the exe. The overlay is still up from above; add a --settings launch from
+    # the same exe, and a decoy: the same file name in another directory.
+    Write-Host 'Stop-GlowProcesses'
+    Start-Process -FilePath $healExe -ArgumentList '--settings', '-StateDir', ('"{0}"' -f $heal) | Out-Null
+    $decoy = Start-Process -FilePath $decoyExe -ArgumentList '-StateDir', ('"{0}"' -f $decoyDir) -PassThru
+    Start-Sleep -Milliseconds 500
+    $stopped = @(Stop-GlowProcesses -StateDir $heal)
+    Assert 'stops every Glow.exe running from the state dir' ((Get-Overlay $healExe).Count -eq 0)
+    Assert '  and says which'                                ($stopped -contains $up[0].Id)
+    Assert 'never one from elsewhere with the same name'    (-not $decoy.HasExited)
+} finally {
+    foreach ($exe in $healExe, $decoyExe) {
+        foreach ($p in (Get-Overlay $exe)) {
+            Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+            Wait-Process -Id $p.Id -Timeout 5 -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+# --- the icon ---------------------------------------------------------------
+# The Start menu entry and Task Manager show the exe's own icon.
+Write-Host 'icon'
+Add-Type -AssemblyName System.Drawing
+$ico = [System.Drawing.Icon]::ExtractAssociatedIcon($healExe)
+$bmp = $ico.ToBitmap()
+$orange = 0
+for ($y = 0; $y -lt $bmp.Height; $y++) {
+    for ($x = 0; $x -lt $bmp.Width; $x++) {
+        $c = $bmp.GetPixel($x, $y)
+        if ($c.A -gt 200 -and $c.R -gt 220 -and $c.G -gt 80 -and $c.G -lt 150 -and $c.B -lt 60) { $orange++ }
+    }
+}
+$centre = $bmp.GetPixel([int] ($bmp.Width / 2), [int] ($bmp.Height / 2))
+$bmp.Dispose(); $ico.Dispose()
+Assert 'Glow.exe carries the orange ring' ($orange -gt 20)
+Assert '  with a clear centre'            ($centre.A -lt 40)
+
+# --- shortcuts ---------------------------------------------------------------
+Write-Host 'shortcuts'
+$lnkPath = Join-Path $heal 'test.lnk'
+New-GlowShortcut -Path $lnkPath -Target $healExe -Arguments '--settings' `
+                 -Description 'Screen-edge glow when Claude Code needs you' -Icon $healExe
+$read = (New-Object -ComObject WScript.Shell).CreateShortcut($lnkPath)
+# TEMP may be an 8.3 path; the .lnk stores the long one.
+Assert 'points at the exe'      ($read.TargetPath -eq [System.IO.Path]::GetFullPath($healExe))
+Assert '  with its arguments'   ($read.Arguments -eq '--settings')
+Assert '  and its description'  ($read.Description -eq 'Screen-edge glow when Claude Code needs you')
+Assert '  and the exe icon'     ($read.IconLocation -eq "$healExe,0")
+
+Remove-Item $heal -Recurse -Force -ErrorAction SilentlyContinue
+
+# --- StartupApproved ---------------------------------------------------------
+# Task Manager's "disabled" is this value, not the shortcut: a disabled entry
+# keeps its .lnk and silently never runs. Round-trip a scratch name only; the
+# real "Claude Code Glow.lnk" value is never touched here.
+Write-Host 'StartupApproved'
+$approvedKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder'
+$scratch = "claude-glow-test-$PID.lnk"
+$hadKey = Test-Path -LiteralPath $approvedKey
+try {
+    Set-GlowStartupApproved -Enabled $false -Name $scratch
+    $v = (Get-ItemProperty -LiteralPath $approvedKey -Name $scratch).$scratch
+    Assert 'disabled writes 03 then 11 zeros' (($v -join ',') -eq '3,0,0,0,0,0,0,0,0,0,0,0')
+    Set-GlowStartupApproved -Enabled $true -Name $scratch
+    $v = (Get-ItemProperty -LiteralPath $approvedKey -Name $scratch).$scratch
+    Assert 'enabled writes 02 then 11 zeros'  (($v -join ',') -eq '2,0,0,0,0,0,0,0,0,0,0,0')
+} finally {
+    Remove-ItemProperty -LiteralPath $approvedKey -Name $scratch -ErrorAction SilentlyContinue
+    if (-not $hadKey) { Remove-Item -LiteralPath $approvedKey -ErrorAction SilentlyContinue }
+}
 
 Write-Host ''
 if ($fails -eq 0) { Write-Host 'all checks passed' -ForegroundColor Green; exit 0 }
