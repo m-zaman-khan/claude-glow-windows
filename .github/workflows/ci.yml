@@ -26,6 +26,9 @@ jobs:
       - name: Hook merge and unmerge
         shell: ${{ matrix.shell }}
         run: .\test-hooks.ps1
+      - name: Shared contract (settings, markers, identity)
+        shell: ${{ matrix.shell }}
+        run: .\test-shared.ps1
 
   overlay:
     # Creates real windows and reads pixels back, so it needs a desktop.

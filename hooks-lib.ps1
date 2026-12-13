@@ -149,8 +149,15 @@ function Build-GlowExe {
     # A running overlay holds a lock on its own exe, so build beside it and swap.
     $tmp = "$OutputPath.new"
     Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+    # The overlay, the shared contract and the settings window build into one exe.
+    $dir = Split-Path -Parent $SourcePath
+    $sources = @($SourcePath) + @(foreach ($name in 'GlowShared.cs', 'GlowSettings.cs') {
+        $p = Join-Path $dir $name
+        if (Test-Path -LiteralPath $p) { $p }
+    })
     $out = & $csc /nologo /target:winexe /optimize+ /platform:anycpu `
-                  /out:"$tmp" /r:System.dll /r:System.Drawing.dll "$SourcePath" 2>&1
+                  /out:"$tmp" /r:System.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Management.dll `
+                  $sources 2>&1
     if (-not (Test-Path -LiteralPath $tmp)) {
         Write-Verbose (($out | Out-String).Trim())
         return $null
