@@ -360,9 +360,16 @@ $decoyExe = Join-Path $decoyDir 'Glow.exe'
 if (-not $healExe) { Write-Host '  FAIL could not compile Glow.cs' -ForegroundColor Red; exit 1 }
 Copy-Item -LiteralPath $healExe -Destination $decoyExe
 
+# The hook starts a short-lived "Glow.exe --ensure", which starts the real
+# overlay through WMI and exits; only the overlay counts. Matched on the exe
+# path the way Stop-GlowProcesses does, so 8.3 and long spellings agree.
 function Get-Overlay {
     param([string] $Exe)
-    @(Get-Process -Name Glow -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Exe })
+    $want = [System.IO.Path]::GetFullPath($Exe)
+    @(Get-CimInstance Win32_Process -Filter "Name = 'Glow.exe'" -ErrorAction SilentlyContinue | Where-Object {
+        $_.ExecutablePath -and $_.CommandLine -notlike '*--ensure*' -and
+        [string]::Equals([System.IO.Path]::GetFullPath($_.ExecutablePath), $want, [StringComparison]::OrdinalIgnoreCase)
+    } | ForEach-Object { Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue })
 }
 # Polls until a Glow.exe from $Exe is running, or the time is up.
 function Wait-Overlay {
