@@ -128,8 +128,6 @@ static class Glow
     [DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(int pid);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr LoadLibrary(string name);
     [DllImport("kernel32.dll")] static extern IntPtr GetProcAddress(IntPtr module, IntPtr ordinal);
-    [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
-    [DllImport("kernel32.dll")] static extern bool SetProcessWorkingSetSize(IntPtr h, IntPtr min, IntPtr max);
     [DllImport("user32.dll")] static extern bool TrackPopupMenu(IntPtr menu, uint flags, int x, int y, int reserved, IntPtr hwnd, IntPtr rect);
     [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT p);
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
@@ -199,7 +197,7 @@ static class Glow
     // Toasts this overlay has shown and may still have to take back, by wait
     // (the session key, plus ".done" for an answer).
     static readonly Dictionary<string, ShownToast> _toasts = new Dictionary<string, ShownToast>();
-    static bool _toastFailing, _toastWork;
+    static bool _toastFailing;
     static int _tipCount = -1;
     static readonly List<string> _menuKeys = new List<string>();
     static readonly List<string> _menuLogNames = new List<string>();   // project folders, for the log
@@ -825,7 +823,6 @@ static class Glow
         // An answer re-shown because you were away: its toast is still waiting.
         if (_toasts.ContainsKey(WaitId(s))) return;
         string folder = LogName(s), err;
-        _toastWork = true;
         if (!GlowToast.Show(s.Kind, folder, s.Key, Path.Combine(_sd, "glow.png"), out err)) {
             // Once, not on every wait, until a toast gets through again.
             if (!_toastFailing) Log("toast   unavailable: " + err);
@@ -841,7 +838,6 @@ static class Glow
     // working set, nearly all shared image pages, used for that moment only
     // (private memory grows ~2 MB). Hand them back rather than carry them until
     // the next toast; anything the overlay still uses faults straight back in.
-    static void TrimWorkingSet() { SetProcessWorkingSetSize(GetCurrentProcess(), (IntPtr)(-1), (IntPtr)(-1)); }
 
     static void Track(WaitingSession s, string folder, DateTime now)
     {
@@ -863,7 +859,6 @@ static class Glow
             if (t.Kind == WaitKind.Done && (now - t.At).TotalHours >= 12) { gone.Add(e.Key); continue; }
             if (StillApplies(t, list, fresh)) continue;
             GlowToast.Remove(t.Kind, t.Key);
-            _toastWork = true;
             Log("toast   cleared " + t.Folder);
             gone.Add(e.Key);
         }
@@ -946,7 +941,6 @@ static class Glow
             if (CheckSessions(list)) list = GlowState.ListSessions(_sd, _cfg, now, _claude);
             bool paused = CheckPause(now);
             Alerts(list, paused, now);
-            if (_toastWork) { _toastWork = false; TrimWorkingSet(); }
             UpdateTray(list, paused);
             UpdateTip(list.Count);
             int source;
@@ -1127,7 +1121,9 @@ static class Glow
         try {
             string status = until != null ? "Paused until " + until.Value.ToLocalTime().ToString("HH:mm", ic) : "Running";
             using (Bitmap ring = Ring(px, until != null ? Grey : Brand, urgent == WaitKind.None ? Color.Empty : ColorFor(urgent)))
-                Item(menu, 0, MF_GRAYED, "Claude Code Glow \u00B7 " + status + " \u00B7 " + list.Count.ToString(ic) + " waiting",
+                // Clickable (it opens Settings): a disabled item is drawn greyed
+                // and its ring faded, which made the menu's first line its dullest.
+                Item(menu, CMD_SETTINGS, MF_STRING, "Claude Code Glow \u00B7 " + status + " \u00B7 " + list.Count.ToString(ic) + " waiting",
                      ring.GetHbitmap(Color.FromArgb(0)), bitmaps);
             AppendMenu(menu, MF_SEPARATOR, 0, null);
             // One row per waiting session, the age right-aligned after the tab.
