@@ -271,8 +271,8 @@ internal static class GlowSettings
                 p.Hover = Fade(SystemColors.Highlight, .35f);
                 return p;
             }
-            // Round 3 text tones: labels near-white / near-black, hints a bright
-            // grey. Both still clear 4.5:1 over the worst backdrop (D4D4D8 ~6.4:1).
+            // Text tones: labels near-white / near-black, hints a bright grey, so
+            // labels lead and hints support. Both still clear 4.5:1 over the worst backdrop (D4D4D8 ~6.4:1).
             if (dark) {
                 p.Text = Rgb(0xFAFAFA); p.Muted = Rgb(0xD4D4D8); p.Dim = Rgb(0x8E8E97);
                 p.Base = glass ? Rgba(0x18181C, .80) : Rgb(0x0B0B0D);
@@ -297,7 +297,7 @@ internal static class GlowSettings
 
     // ----------------------------------------------------------------- fonts
     // Windows 11 fonts first, Windows 10 ones after. Sizes are CSS px, scaled.
-    // The round 3 type scale (treatment B): section titles 15 semibold display,
+    // The type scale: section titles 15 semibold display,
     // labels 14 semibold, hints 13 regular, numbers 12.5 mono. Buttons keep a
     // 13 semibold; the rest are icons.
     sealed class Fonts : IDisposable
@@ -426,7 +426,7 @@ internal static class GlowSettings
             intensity = Add(new Slider(this, "Intensity", 0, 100, 1, 10, Cfg.Intensity * 100,
                 delegate (double v) { return v.ToString("0", CultureInfo.InvariantCulture) + "%"; },
                 delegate (double v) { Cfg.Intensity = v / 100; Changed(PreviewKind); }), ref tab);
-            // 8-120 px puts the default 42 at 30%, where the mockup has it.
+            // 8-120 px puts the default 42 a third of the way along the track.
             thickness = Add(new Slider(this, "Thickness", 8, 120, 1, 10, Cfg.Thickness,
                 delegate (double v) { return v.ToString("0", CultureInfo.InvariantCulture) + " px"; },
                 delegate (double v) { Cfg.Thickness = (int)v; Changed(PreviewKind); }), ref tab);
@@ -1972,8 +1972,8 @@ internal static class GlowSettings
         {
             RectangleF inner = RectangleF.Inflate(Screen, -Hair, -Hair);
             float a = (float)W.Cfg.Intensity;
-            // ponytail: thickness is scaled by eye (42 px -> 11 px, as in the
-            // mockup) with a 3 px floor, not by the real screen's proportions.
+            // ponytail: thickness is scaled by eye (42 px -> 11 px, so the band
+            // reads on a 290 px screen) with a 3 px floor, not by the real screen's proportions.
             float t = Math.Max(3, W.Cfg.Thickness * 11f / 42f) * S;
             FillScreen(g, inner, 10 * S - Hair, delegate (Graphics lg, Rectangle r) {
                 Edge(lg, c, a, new RectangleF(r.X, r.Y, r.Width, t), LinearGradientMode.Vertical, false);

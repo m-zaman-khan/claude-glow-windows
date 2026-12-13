@@ -1,7 +1,12 @@
-*.claude-glow-backup-*
+# Build outputs
 Glow.exe
 *.pdb
+*.claude-glow-backup-*
 err.txt
 out.txt
-.claude/worktrees/
+
+# Local tooling and working notes - not part of the project
+.claude/
+.impeccable/
 .superpowers/
+docs/

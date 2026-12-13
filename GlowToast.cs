@@ -25,7 +25,7 @@ public static class GlowToast
     public const string SettingsUri = "claude-glow:settings";
 
     // Tests point this at a throwaway id, so they never touch the real entry
-    // in the owner's notification centre.
+    // in the user's notification centre.
     public static string AppId = DefaultAppId;
 
     // ------------------------------------------------------------------ uris

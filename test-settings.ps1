@@ -2,7 +2,7 @@
 <#
   test-settings.ps1 - the settings window (Glow.exe --settings): it opens, stays
   single-instance, never takes the overlay's mutex, idles at ~0% CPU, saves a
-  change through settings.ini, follows the round 3 type scale, exposes the six
+  change through settings.ini, follows its type scale, exposes the six
   Alerts chips and the "all channels off" warning, and ends its process when
   closed. Saves a PrintWindow screenshot to $env:TEMP\glow-settings.png.
 
@@ -55,7 +55,7 @@ try {
     $np  = [Reflection.BindingFlags]'NonPublic, Static'
 
     # ------------------------------------------------------------ type scale
-    # Straight from the exe's own font set and palette (round 3, treatment B).
+    # Straight from the exe's own font set and palette .
     Write-Host 'type scale'
     $ni = [Reflection.BindingFlags]'NonPublic, Instance'
     $FontsT = $GS.GetNestedType('Fonts', [Reflection.BindingFlags]'NonPublic')

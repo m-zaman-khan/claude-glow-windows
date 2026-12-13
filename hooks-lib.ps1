@@ -173,7 +173,7 @@ function Get-GlowRingPng {
     $shape = New-Object System.Drawing.Drawing2D.GraphicsPath
     $shape.AddEllipse(0, 0, $Size, $Size)
     $brush = New-Object System.Drawing.Drawing2D.PathGradientBrush $shape
-    # The mockup's radial-gradient stops, from the rim (0) to the centre
+    # Radial-gradient stops, from the rim (0) to the centre
     # (1): fade in to 30%, rise to 95% at the ring's inner edge, then clear.
     $blend = New-Object System.Drawing.Drawing2D.ColorBlend 5
     $blend.Colors    = [System.Drawing.Color[]] @(foreach ($a in 0, 77, 242, 0, 0) {
