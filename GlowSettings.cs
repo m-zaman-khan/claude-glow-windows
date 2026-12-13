@@ -251,7 +251,7 @@ internal static class GlowSettings
     {
         internal bool Dark, Glass, HC;
         internal Color Base, Pane, Line, Text, Muted, Dim, Fill, FillOn, SelText, Hi, Track, Off, Knob, KnobOn,
-                       Hover, Error, Screen, Accent, OnAccent, Focus, FocusGap;
+                       Hover, Error, Screen, Accent, OnAccent, Focus, FocusGap, ChipOn, ChipEdge, ChipText;
 
         internal static Palette Make(bool dark, bool glass, bool hc)
         {
@@ -259,19 +259,22 @@ internal static class GlowSettings
             p.Dark = dark; p.Glass = glass; p.HC = hc;
             p.Accent = Rgb(0xE0782F); p.OnAccent = Rgb(0x1A0D04); p.Focus = p.Accent;
             p.KnobOn = Rgb(0xFFF8F2); p.Screen = Rgb(0x141417);
+            p.ChipOn = Rgba(0xE0782F, .22); p.ChipEdge = Rgba(0xE0782F, .55);
             if (hc) {
                 Color win = SystemColors.Window, txt = SystemColors.WindowText;
                 p.Base = p.Pane = p.Fill = p.Off = p.FocusGap = win;
                 p.Text = p.Muted = p.Error = p.Line = p.Knob = p.Focus = txt;
                 p.Dim = p.Track = SystemColors.GrayText;
-                p.FillOn = p.Accent = SystemColors.Highlight;
-                p.SelText = p.OnAccent = p.KnobOn = SystemColors.HighlightText;
+                p.FillOn = p.Accent = p.ChipOn = p.ChipEdge = SystemColors.Highlight;
+                p.SelText = p.OnAccent = p.KnobOn = p.ChipText = SystemColors.HighlightText;
                 p.Hi = Color.Transparent;
                 p.Hover = Fade(SystemColors.Highlight, .35f);
                 return p;
             }
+            // Round 3 text tones: labels near-white / near-black, hints a bright
+            // grey. Both still clear 4.5:1 over the worst backdrop (D4D4D8 ~6.4:1).
             if (dark) {
-                p.Text = Rgb(0xF4F4F5); p.Muted = Rgb(0xC2C2CA); p.Dim = Rgb(0x8E8E97);
+                p.Text = Rgb(0xFAFAFA); p.Muted = Rgb(0xD4D4D8); p.Dim = Rgb(0x8E8E97);
                 p.Base = glass ? Rgba(0x18181C, .80) : Rgb(0x0B0B0D);
                 p.Pane = glass ? Rgba(0xFFFFFF, .035) : Rgb(0x111114);
                 p.Line = Rgba(0xFFFFFF, .09); p.Hi = Rgba(0xFFFFFF, .10);
@@ -279,7 +282,7 @@ internal static class GlowSettings
                 p.Off = Rgba(0xFFFFFF, .20); p.Knob = Rgb(0xFAFAFA); p.Hover = Rgba(0xFFFFFF, .07);
                 p.Error = Rgb(0xFFA3A3); p.FocusGap = Rgba(0x141418, .9);
             } else {
-                p.Text = Rgb(0x18181B); p.Muted = Rgb(0x45454D); p.Dim = Rgb(0x8A8A93);
+                p.Text = Rgb(0x18181B); p.Muted = Rgb(0x3F3F46); p.Dim = Rgb(0x8A8A93);
                 p.Base = glass ? Rgba(0xF6F6F8, .78) : Rgb(0xFAFAFA);
                 p.Pane = glass ? Rgba(0xFFFFFF, .40) : Rgb(0xF2F2F4);
                 p.Line = Rgba(0x000000, .09); p.Hi = Rgba(0xFFFFFF, .70);
@@ -287,16 +290,19 @@ internal static class GlowSettings
                 p.Off = Rgba(0x000000, .16); p.Knob = Rgb(0xFFFFFF); p.Hover = Rgba(0x000000, .05);
                 p.Error = Rgb(0x8F1D12); p.Screen = Rgb(0x1C1C20); p.FocusGap = Rgba(0xFFFFFF, .9);
             }
-            p.SelText = p.Text;
+            p.SelText = p.ChipText = p.Text;
             return p;
         }
     }
 
     // ----------------------------------------------------------------- fonts
     // Windows 11 fonts first, Windows 10 ones after. Sizes are CSS px, scaled.
+    // The round 3 type scale (treatment B): section titles 15 semibold display,
+    // labels 14 semibold, hints 13 regular, numbers 12.5 mono. Buttons keep a
+    // 13 semibold; the rest are icons.
     sealed class Fonts : IDisposable
     {
-        internal readonly Font H2, State, Body, Strong, Small, Err, ErrLink, Mono, MonoSmall, Ic9, Ic10, Ic12, Ic13;
+        internal readonly Font Title, Label, Button, Hint, HintLink, Mono, Ic9, Ic10, Ic12, Ic13;
 
         internal Fonts(float s)
         {
@@ -305,11 +311,10 @@ internal static class GlowSettings
             string[] strong  = { "Segoe UI Variable Text Semibold", "Segoe UI Semibold" };
             string[] mono    = { "Cascadia Mono", "Consolas" };
             string[] icons   = { "Segoe Fluent Icons", "Segoe MDL2 Assets" };
-            H2 = Make(display, 13 * s); State = Make(display, 15 * s);
-            Body = Make(text, 13 * s); Small = Make(text, 12 * s); Err = Make(text, 12.5f * s);
-            ErrLink = new Font(Err, FontStyle.Underline);
-            Strong = Make(strong, 13 * s);
-            Mono = Make(mono, 12 * s); MonoSmall = Make(mono, 11.5f * s);
+            Title = Make(display, 15 * s);
+            Label = Make(strong, 14 * s); Button = Make(strong, 13 * s);
+            Hint = Make(text, 13 * s); HintLink = new Font(Hint, FontStyle.Underline);
+            Mono = Make(mono, 12.5f * s);
             Ic9 = Make(icons, 9 * s); Ic10 = Make(icons, 10 * s); Ic12 = Make(icons, 12 * s); Ic13 = Make(icons, 13 * s);
         }
 
@@ -326,7 +331,7 @@ internal static class GlowSettings
 
         public void Dispose()
         {
-            foreach (Font f in new Font[] { H2, State, Body, Strong, Small, Err, ErrLink, Mono, MonoSmall, Ic9, Ic10, Ic12, Ic13 }) f.Dispose();
+            foreach (Font f in new Font[] { Title, Label, Button, Hint, HintLink, Mono, Ic9, Ic10, Ic12, Ic13 }) f.Dispose();
         }
     }
 
@@ -354,12 +359,24 @@ internal static class GlowSettings
         readonly PreviewScreen preview;
         readonly Segmented seg;
         readonly StatusLine status;
-        readonly ErrorLine error;
+        readonly ErrorLine error, toastNote;
+        readonly ErrorLine[] warn = new ErrorLine[2];   // per kind: blocked, done
         readonly HealthLine health;
         readonly SwatchRow swBlocked, swDone;
         readonly Slider intensity, thickness;
-        readonly ToggleRow pulse, sndBlocked, sndDone, startup;
+        readonly ToggleRow pulse, startup;
+        readonly List<AlertChip> chips = new List<AlertChip>();
         readonly List<SessionRow> rows = new List<SessionRow>();
+
+        // Logical client size 760 x Hgt, split into two columns at Split. The
+        // right column's content runs from CX, CW wide. Hgt fits a 1080p screen
+        // at 150% (672 px work area) with the title bar.
+        internal const float Hgt = 620, Split = 340, CX = 364, CW = 372, FooterY = 562, RowH = 54;
+        static readonly string[] KindLabel = { "Claude is blocked", "Answer is ready" };
+        static readonly string[] KindHint = { "A permission or a question", "It finished its turn" };
+        static readonly string[] KindWarn = { "You won't be told when Claude is blocked.",
+                                              "Answers will arrive silently. Turn one on if you want to know." };
+        const string AlertsHelp = "How you're told when a session needs you.";
 
         St st = St.None;
         DateTime startingSince = DateTime.MinValue;     // UTC; MinValue = not starting
@@ -367,7 +384,13 @@ internal static class GlowSettings
         string errorText;
         int waitingCount = -1;
         string emptyLine;
-        float ruleY2 = 387, waitY = 404, rowsTop = 429;  // logical; the error line moves them
+        float ruleY2 = 402, waitY = 418, rowsTop = 444;  // logical; the error line moves them
+        float helpY = 376, chipsX = 508;                // logical; the toast note moves the kinds
+        readonly float[] kindY = { 398, 456 };
+        readonly bool[] warnOn = new bool[2];
+        bool noteOn;
+        string toastIssue;          // why Windows won't show our toasts, or null
+        DateTime toastReadAt;
         bool wantDark, wantGlass, wantHC, themed;
         Graphics meter;
         List<string> wrapped;
@@ -395,7 +418,8 @@ internal static class GlowSettings
             status  = Add(new StatusLine(this), ref tab);
             act1    = Add(new GlassButton(this, GlassButton.Kind.Primary, "\uE768", "Start", DoStart), ref tab);
             act2    = Add(new GlassButton(this, GlassButton.Kind.Secondary, "\uE769", "Pause for 1 hour", DoPause), ref tab);
-            error   = Add(new ErrorLine(this), ref tab);
+            error   = Add(new ErrorLine(this, "\uE783", "Open log", OpenLog), ref tab);
+            health  = Add(new HealthLine(this), ref tab);
             tab = 100;
             swBlocked = Add(new SwatchRow(this, WaitKind.Blocked, "Claude is blocked"), ref tab);
             swDone    = Add(new SwatchRow(this, WaitKind.Done, "Answer is ready"), ref tab);
@@ -408,12 +432,15 @@ internal static class GlowSettings
                 delegate (double v) { Cfg.Thickness = (int)v; Changed(PreviewKind); }), ref tab);
             pulse = Add(new ToggleRow(this, "Slow pulse while blocked", PulseHint(), false, Cfg.Pulse,
                 delegate (bool on) { Cfg.Pulse = on; Changed(WaitKind.Blocked); preview.Sync(); }), ref tab);
-            sndBlocked = Add(new ToggleRow(this, "When Claude is blocked", null, false, Cfg.SoundBlocked,
-                delegate (bool on) { Cfg.SoundBlocked = on; Changed(WaitKind.None); if (on) Chime(); }), ref tab);
-            sndDone = Add(new ToggleRow(this, "When an answer is ready", null, false, Cfg.SoundDone,
-                delegate (bool on) { Cfg.SoundDone = on; Changed(WaitKind.None); if (on) Chime(); }), ref tab);
+            toastNote = Add(new ErrorLine(this, "\uE7BA", "Open notification settings", OpenNotificationSettings), ref tab);
+            toastNote.Set("Windows notifications are off for Claude Code Glow.");
+            for (int k = 0; k < 2; k++) {
+                WaitKind kind = k == 0 ? WaitKind.Blocked : WaitKind.Done;
+                for (int ch = 0; ch < 3; ch++) chips.Add(Add(new AlertChip(this, kind, ch), ref tab));
+                warn[k] = Add(new ErrorLine(this, "\uE7BA", null, null), ref tab);
+                warn[k].Set(KindWarn[k]);
+            }
             startup = Add(new ToggleRow(this, "Start with Windows", null, true, ReadStartup(), SetStartup), ref tab);
-            health    = Add(new HealthLine(this), ref tab);
             logLink   = Add(new GlassButton(this, GlassButton.Kind.Link, null, "Open log", OpenLog), ref tab);
             resetLink = Add(new GlassButton(this, GlassButton.Kind.Link, null, "Reset to defaults", ResetDefaults), ref tab);
 
@@ -597,50 +624,80 @@ internal static class GlowSettings
             c.Bounds = R(x - margin, y - margin, w + 2 * margin, h + 2 * margin);
         }
 
-        // Positions in CSS px from the mockup (760x560 body). Controls get a 3 px
-        // margin wherever their focus ring is drawn outside the visual.
+        // Positions in CSS px (760 x Hgt body), 24 px outer padding. Controls get
+        // a 3 px margin wherever their focus ring is drawn outside the visual.
         void DoLayout()
         {
             if (F == null || !IsHandleCreated) return;
             // Size the frame from the real client rect: WinForms' ClientSize setter
             // measures the frame at the system DPI, which is wrong on other monitors.
-            Size want = new Size(Px(760 * S), Px(560 * S));
+            Size want = new Size(Px(760 * S), Px(Hgt * S));
             N.RECT cr;
             N.GetClientRect(Handle, out cr);
             if (cr.R != want.Width || cr.B != want.Height) Size = new Size(Width + want.Width - cr.R, Height + want.Height - cr.B);
+            // Left column: preview, status and health, then the waiting list.
             float w;
-            w = showBtn.Natural(); Place(showBtn, 336 - w, 20, w, 24, 3);
-            Place(preview, 24, 54, 312, 176, 0);
-            Place(seg, 24, 242, 312, 30, 3);
-            Place(status, 16, 302, 328, 26, 0);
-            w = act1.Natural(); Place(act1, 24, 339, w, 32, 3);
-            if (Live) Place(act2, 24 + w + 8, 339, act2.Natural(), 32, 3);
-            float y = 371;
+            w = showBtn.Natural(); Place(showBtn, 316 - w, 19, w, 24, 3);
+            Place(preview, 24, 52, 292, 176, 0);
+            Place(seg, 24, 240, 292, 30, 3);
+            Place(status, 16, 298, 308, 26, 0);
+            Place(health, 24, 324, 292, 20, 0);
+            w = act1.Natural(); Place(act1, 24, 354, w, 32, 3);
+            if (Live) Place(act2, 24 + w + 8, 354, act2.Natural(), 32, 3);
+            float y = 386;
             error.Visible = errorText != null;
             if (errorText != null) {
-                float h = error.HeightFor(312);
-                Place(error, 24, y + 12, 312, h, 3);
+                float h = error.HeightFor(292);
+                Place(error, 24, y + 12, 292, h, 3);
                 y += 12 + h;
             }
-            ruleY2 = y + 16; waitY = ruleY2 + 17; rowsTop = waitY + 25;
-            for (int i = 0; i < rows.Count; i++) Place(rows[i], 14, rowsTop + i * 50, 332, 50, 0);
+            ruleY2 = y + 16; waitY = ruleY2 + 16; rowsTop = waitY + 26;
+            for (int i = 0; i < rows.Count; i++) Place(rows[i], 14, rowsTop + i * RowH, 312, RowH, 0);
 
-            Place(swBlocked, 380, 45, 360, 36, 0);
-            Place(swDone, 380, 81, 360, 36, 0);
-            Place(intensity, 376, 175, 368, 45, 0);
-            Place(thickness, 376, 228, 368, 45, 0);
-            Place(pulse, 385, 279, 350, 34, 0);
-            Place(sndBlocked, 385, 382, 350, 34, 0);
-            Place(sndDone, 385, 416, 350, 34, 0);
-            Place(health, 388, 475, 344, 16, 0);              // 14 px above the footer rule
-            Place(startup, 385, 517, startup.Natural(), 26, 0);
-            float rw = resetLink.Natural(), lw = logLink.Natural();
-            Place(resetLink, 736 - rw, 519, rw, 22, 3);         // its text ends at 732
-            Place(logLink, 736 - rw - 6 - lw, 519, lw, 22, 3);  // 14 px between the two texts
+            // Right column: Colours, Glow, Alerts, and the footer.
+            Place(swBlocked, CX - 8, 46, CW + 16, 36, 0);
+            Place(swDone, CX - 8, 82, CW + 16, 36, 0);
+            Place(intensity, CX - 12, 175, CW + 24, 48, 0);
+            Place(thickness, CX - 12, 223, CW + 24, 48, 0);
+            Place(pulse, CX - 3, 271, CW + 6, RowH, 0);
+            // The note stands in for the help line; a warning for its kind's hint.
+            toastNote.Visible = noteOn;
+            y = helpY + 18;
+            if (noteOn) {
+                float h = toastNote.HeightFor(CW);
+                Place(toastNote, CX, helpY - 0.5f, CW, h, 3);
+                y = Math.Max(y, helpY - 0.5f + h);
+            }
+            y += 4;
+            float right = CX + CW;
+            for (int k = 0; k < 2; k++) {
+                kindY[k] = y;
+                float x = right;
+                for (int ch = 2; ch >= 0; ch--) {
+                    AlertChip c = chips[k * 3 + ch];
+                    float cw = c.Natural();
+                    x -= cw;
+                    Place(c, x, y + 5, cw, 30, 3);
+                    if (ch > 0) x -= 6;
+                }
+                chipsX = x;
+                float sub = 18;
+                warn[k].Visible = warnOn[k];
+                if (warnOn[k]) {
+                    float h = warn[k].HeightFor(CW);
+                    Place(warn[k], CX, y + 32.5f, CW, h, 3);
+                    sub = Math.Max(sub, h - 0.5f);
+                }
+                y += Math.Max(RowH, 33 + sub + 5);
+            }
+            Place(startup, CX - 3, FooterY, startup.Natural(), RowH, 0);
+            float rw = resetLink.Natural(), lw = logLink.Natural(), ly = FooterY + (RowH - 22) / 2;
+            Place(resetLink, right + 4 - rw, ly, rw, 22, 3);        // its text ends at the column edge
+            Place(logLink, right + 4 - rw - 6 - lw, ly, lw, 22, 3);  // 14 px between the two texts
             Invalidate(true);
         }
 
-        int RowsThatFit() { return Math.Max(0, (int)((540 - rowsTop) / 50)); }
+        int RowsThatFit() { return Math.Max(0, (int)((Hgt - 8 - rowsTop) / RowH)); }
 
         // ------------------------------------------------------------ painting
         internal float Measure(string s, Font f)
@@ -711,31 +768,43 @@ internal static class GlowSettings
             Palette p = Pal;
             int h = Hair;
             Fill(g, p.Base, clip);
-            Fill(g, p.Pane, R(0, 0, 360, 560));
-            Fill(g, p.Line, new Rectangle(Px(359 * S), 0, h, Px(560 * S)));
+            Fill(g, p.Pane, R(0, 0, Split, Hgt));
+            Fill(g, p.Line, new Rectangle(Px((Split - 1) * S), 0, h, Px(Hgt * S)));
             Fill(g, p.Line, new Rectangle(0, 0, Px(760 * S), h));
-            HLine(g, 0, 359, 288); HLine(g, 0, 359, ruleY2);
-            HLine(g, 388, 732, 131); HLine(g, 388, 732, 327); HLine(g, 388, 732, 505);
+            HLine(g, 0, Split - 1, 286); HLine(g, 0, Split - 1, ruleY2);
+            float right = CX + CW;
+            HLine(g, CX, right, 130); HLine(g, CX, right, 336); HLine(g, CX, right, FooterY);    // sections
+            HLine(g, CX, right, 271); HLine(g, CX, right, kindY[1]);                            // rows
 
-            Label(g, clip, "Preview", F.H2, p.Text, 24, 20, 200, 24, StringAlignment.Near);
-            Label(g, clip, "Waiting now", F.H2, p.Text, 24, waitY, 200, 17, StringAlignment.Near);
+            Label(g, clip, "Preview", F.Title, p.Text, 24, 20, 200, 22, StringAlignment.Near);
+            Label(g, clip, "Waiting now", F.Title, p.Text, 24, waitY, 200, 22, StringAlignment.Near);
             if (waitingCount >= 0)
-                Label(g, clip, waitingCount.ToString(CultureInfo.InvariantCulture), F.MonoSmall, p.Muted, 24, waitY, 312, 17, StringAlignment.Far);
+                Label(g, clip, waitingCount.ToString(CultureInfo.InvariantCulture), F.Mono, p.Muted, 24, waitY, 292, 22, StringAlignment.Far);
             if (waitingCount == 0 && emptyLine != null) {
-                Label(g, clip, "Nothing is waiting.", F.Strong, p.Text, 24, rowsTop + 2, 312, 17, StringAlignment.Near);
+                Label(g, clip, "Nothing is waiting.", F.Label, p.Text, 24, rowsTop + 2, 292, 20, StringAlignment.Near);
                 // Every child repaints the backdrop under it, so wrap once, not per paint.
-                if (wrappedFor != emptyLine || wrappedFont != F.Body) {
-                    wrapped = Wrap(emptyLine, F.Body, 262);
+                if (wrappedFor != emptyLine || wrappedFont != F.Hint) {
+                    wrapped = Wrap(emptyLine, F.Hint, 280);
                     wrappedFor = emptyLine;
-                    wrappedFont = F.Body;
+                    wrappedFont = F.Hint;
                 }
                 for (int i = 0; i < wrapped.Count; i++)
-                    Label(g, clip, wrapped[i], F.Body, p.Muted, 24, rowsTop + 23 + i * 19.5f, 312, 19.5f, StringAlignment.Near);
+                    Label(g, clip, wrapped[i], F.Hint, p.Muted, 24, rowsTop + 25 + i * 19.5f, 292, 19.5f, StringAlignment.Near);
             }
-            Label(g, clip, "Colours", F.H2, p.Text, 388, 20, 344, 17, StringAlignment.Near);
-            Label(g, clip, "Glow", F.H2, p.Text, 388, 146, 344, 17, StringAlignment.Near);
-            Label(g, clip, "Sound", F.H2, p.Text, 388, 341, 344, 17, StringAlignment.Near);
-            Label(g, clip, "Plays the Windows notification sound, once per wait.", F.Small, p.Muted, 388, 362, 344, 16, StringAlignment.Near);
+            Label(g, clip, "Colours", F.Title, p.Text, CX, 20, CW, 22, StringAlignment.Near);
+            Label(g, clip, "Glow", F.Title, p.Text, CX, 146, CW, 22, StringAlignment.Near);
+            Label(g, clip, "Alerts", F.Title, p.Text, CX, 352, CW, 22, StringAlignment.Near);
+            if (!noteOn) Label(g, clip, AlertsHelp, F.Hint, p.Muted, CX, helpY, CW, 18, StringAlignment.Near);
+            for (int k = 0; k < 2; k++) {
+                float y = kindY[k];
+                if (!R(CX, y, CW, RowH).IntersectsWith(clip)) continue;
+                SmoothingMode sm = g.SmoothingMode;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                Dot(g, k == 0 ? Cfg.BlockedColor : Cfg.DoneColor, (CX + 4) * S, (y + 20) * S, 4 * S);
+                g.SmoothingMode = sm;
+                Label(g, clip, KindLabel[k], F.Label, p.Text, CX + 16, y + 5, chipsX - 12 - CX - 16, 30, StringAlignment.Near);
+                if (!warnOn[k]) Label(g, clip, KindHint[k], F.Hint, p.Muted, CX, y + 33, CW, 18, StringAlignment.Near);
+            }
         }
 
         void HLine(Graphics g, float x0, float x1, float y)
@@ -843,6 +912,72 @@ internal static class GlowSettings
             refresh.Interval = s == St.Starting ? 250 : 1000;
             RefreshWaiting(now);
             RefreshHealth(now);
+            RefreshToasts(now);
+        }
+
+        // Can Windows show our toasts? Asked only while a Toast chip is on (the
+        // note is moot otherwise), at open and every 10 s. A failed sample toast
+        // sets the reason itself and holds it until the next check.
+        void RefreshToasts(DateTime now)
+        {
+            if ((Cfg.ToastBlocked || Cfg.ToastDone) && (toastReadAt == DateTime.MinValue || (now - toastReadAt).TotalSeconds >= 10 || now < toastReadAt)) {
+                toastReadAt = now;
+                toastIssue = GlowToast.Unavailable();
+            }
+            SyncAlerts();
+        }
+
+        // Chips follow the config; a kind with every channel off says so in
+        // place of its hint; the toast note stands in for the help line.
+        void SyncAlerts()
+        {
+            foreach (AlertChip c in chips) c.Sync();
+            bool note = (Cfg.ToastBlocked || Cfg.ToastDone) && toastIssue != null;
+            bool wb = !Cfg.GlowBlocked && !Cfg.SoundBlocked && !Cfg.ToastBlocked;
+            bool wd = !Cfg.GlowDone && !Cfg.SoundDone && !Cfg.ToastDone;
+            if (note && toastNote.AccessibleDescription != toastIssue) {
+                toastNote.AccessibleDescription = toastIssue;
+                Tips.SetToolTip(toastNote, toastIssue);
+            }
+            if (note == noteOn && wb == warnOn[0] && wd == warnOn[1]) return;
+            noteOn = note; warnOn[0] = wb; warnOn[1] = wd;
+            DoLayout();
+        }
+
+        internal bool Channel(WaitKind k, int ch)
+        {
+            bool b = k == WaitKind.Blocked;
+            if (ch == 0) return b ? Cfg.GlowBlocked : Cfg.GlowDone;
+            if (ch == 1) return b ? Cfg.SoundBlocked : Cfg.SoundDone;
+            return b ? Cfg.ToastBlocked : Cfg.ToastDone;
+        }
+
+        // Saved at once, like every setting. A channel turned on shows itself:
+        // the glow lights the edges, the sound plays, a sample toast appears.
+        internal void SetChannel(WaitKind k, int ch, bool on)
+        {
+            bool b = k == WaitKind.Blocked;
+            if (ch == 0) { if (b) Cfg.GlowBlocked = on; else Cfg.GlowDone = on; }
+            else if (ch == 1) { if (b) Cfg.SoundBlocked = on; else Cfg.SoundDone = on; }
+            else { if (b) Cfg.ToastBlocked = on; else Cfg.ToastDone = on; }
+            Changed(ch == 0 && on ? k : WaitKind.None);
+            if (on && ch == 1) Chime();
+            if (on && ch == 2) {
+                string err;
+                toastIssue = GlowToast.ShowSample(Path.Combine(Sd, "glow.png"), out err) ? GlowToast.Unavailable()
+                           : err ?? "the sample toast could not be shown";
+                toastReadAt = DateTime.UtcNow;
+            }
+            SyncAlerts();
+        }
+
+        void OpenNotificationSettings()
+        {
+            Try("open notification settings", delegate {
+                ProcessStartInfo psi = new ProcessStartInfo("ms-settings:notifications");
+                psi.UseShellExecute = true;
+                Process.Start(psi);
+            });
         }
 
         // Are the hooks wired, and when did one last fire? The heartbeat is one
@@ -967,7 +1102,7 @@ internal static class GlowSettings
             if (vis.Count != waitingCount || empty != emptyLine) {
                 waitingCount = vis.Count;
                 emptyLine = empty;
-                Invalidate(R(0, waitY, 359, 560 - waitY));
+                Invalidate(R(0, waitY, Split - 1, Hgt - waitY));
             }
         }
 
@@ -1099,8 +1234,8 @@ internal static class GlowSettings
             thickness.SetValue(Cfg.Thickness, false);
             pulse.SetOn(Cfg.Pulse);
             pulse.Sub = PulseHint();
-            sndBlocked.SetOn(Cfg.SoundBlocked);
-            sndDone.SetOn(Cfg.SoundDone);
+            SyncAlerts();
+            Invalidate(R(CX, kindY[0], CW, kindY[1] + RowH - kindY[0]));     // the kind dots
             swBlocked.Sync(); swDone.Sync();
             seg.Invalidate();
             preview.Sync();
@@ -1284,7 +1419,7 @@ internal static class GlowSettings
         internal override void Activate() { if (click != null && Enabled) click(); }
 
         bool Solid { get { return kind == Kind.Primary || kind == Kind.Secondary; } }
-        Font TextFont { get { return Solid ? F.Strong : F.Small; } }
+        Font TextFont { get { return Solid ? F.Button : F.Hint; } }
         Font IconFont { get { return kind == Kind.Text ? F.Ic13 : F.Ic12; } }
         float PadX { get { return kind == Kind.Link ? 4 : kind == Kind.Text ? 8 : 14; } }
         float Gap { get { return kind == Kind.Text ? 6 : 8; } }
@@ -1380,7 +1515,7 @@ internal static class GlowSettings
             return W.Approach(ref t, On ? 1 : 0, dt) ? 2 : b;
         }
 
-        internal float Natural() { return (float)Math.Ceiling(3 + 36 + 10 + W.Measure(label, F.Body) / S + 3); }
+        internal float Natural() { return (float)Math.Ceiling(3 + 36 + 12 + W.Measure(label, F.Label) / S + 3); }
 
         RectangleF Pill { get { return L(leading ? 3 : LW - 39, (LH - 20) / 2, 36, 20); } }
 
@@ -1398,16 +1533,85 @@ internal static class GlowSettings
             Dot(g, Color.FromArgb(50, 0, 0, 0), kx, ky + S, k + 0.5f * S);
             Dot(g, Mix(P.Knob, P.KnobOn, t), kx, ky, k);
 
-            float tx = leading ? 49 : 3, tw = leading ? LW - 52 : LW - 58;
+            float tx = leading ? 51 : 3, tw = leading ? LW - 54 : LW - 58;
             if (Sub == null) {
-                DrawText(g, label, F.Body, P.Text, L(tx, 0, tw, LH), StringAlignment.Near, StringAlignment.Center);
-            } else {
-                DrawText(g, label, F.Body, P.Text, L(tx, 0, tw, 17), StringAlignment.Near, StringAlignment.Center);
-                DrawText(g, Sub, F.Small, P.Muted, L(tx, 18, tw, 16), StringAlignment.Near, StringAlignment.Center);
+                DrawText(g, label, F.Label, P.Text, L(tx, 0, tw, LH), StringAlignment.Near, StringAlignment.Center);
+            } else {    // label over hint, the pair centred in the row
+                float top = (LH - 39) / 2;
+                DrawText(g, label, F.Label, P.Text, L(tx, top, tw, 20), StringAlignment.Near, StringAlignment.Center);
+                DrawText(g, Sub, F.Hint, P.Muted, L(tx, top + 21, tw, 18), StringAlignment.Near, StringAlignment.Center);
             }
         }
 
         protected override void DrawFocus(Graphics g) { W.Ring(g, Pill, 10 * S); }
+    }
+
+    // ------------------------------------------------------------ alert chip
+    // One channel (Glow, Sound, Toast) for one kind of wait: an icon and a
+    // label, accent-tinted when on. A check button to accessibility.
+    sealed class AlertChip : GlassControl
+    {
+        static readonly string[] Glyphs = { "\uE706", "\uE767", "\uE7E7" };
+        static readonly string[] Names = { "Glow", "Sound", "Toast" };
+        readonly WaitKind kind;
+        readonly int ch;
+        bool on;
+        float t;
+
+        internal AlertChip(Window w, WaitKind kind, int ch) : base(w, true)
+        {
+            this.kind = kind; this.ch = ch;
+            AccessibleRole = AccessibleRole.CheckButton;
+            AccessibleName = Names[ch] + (kind == WaitKind.Blocked ? " when Claude is blocked" : " when an answer is ready");
+            AccAction = "Toggle";
+            Checkable = true;
+            on = AccChecked = w.Channel(kind, ch);
+            t = on ? 1 : 0;
+        }
+
+        internal void Sync()
+        {
+            bool v = W.Channel(kind, ch);
+            if (v == on) return;
+            on = AccChecked = v;
+            Notify(AccessibleEvents.StateChange);
+            W.Kick(this);
+        }
+
+        internal override void Activate() { W.SetChannel(kind, ch, !on); }
+
+        internal override int Step(double dt, double now)
+        {
+            int b = base.Step(dt, now);
+            return W.Approach(ref t, on ? 1 : 0, dt) ? 2 : b;
+        }
+
+        // Logical width of the visual: 10 px padding, icon, 6 px, label, 10 px.
+        internal float Natural()
+        {
+            return (float)Math.Ceiling(20 + 6 + (W.Measure(Glyphs[ch], F.Ic13) + W.Measure(Names[ch], F.Hint)) / S);
+        }
+
+        RectangleF Visual { get { return L(3, 3, LW - 6, LH - 6); } }
+
+        protected override void Draw(Graphics g)
+        {
+            RectangleF v = Visual;
+            if (Down && Enabled) v.Offset(0, Hair);     // pressed: 1 px down
+            float r = 7 * S;
+            FillRound(g, Mix(P.Fill, P.ChipOn, t), v, r);
+            FillRound(g, Fade(P.Hover, HoverT), v, r);
+            FillRound(g, Color.FromArgb((int)(30 * PressT), 0, 0, 0), v, r);
+            StrokeRound(g, Mix(P.Line, P.ChipEdge, t), v, r, Hair);
+            TopEdge(g, Fade(P.Hi, t), v, r, Hair);
+            Color fg = Mix(P.Muted, P.ChipText, t);
+            float iw = W.Measure(Glyphs[ch], F.Ic13), tw = W.Measure(Names[ch], F.Hint), gap = 6 * S;
+            float x = v.X + (v.Width - (iw + gap + tw)) / 2;
+            DrawText(g, Glyphs[ch], F.Ic13, fg, new RectangleF(x, v.Y, iw + 1, v.Height), StringAlignment.Near, StringAlignment.Center);
+            DrawText(g, Names[ch], F.Hint, fg, new RectangleF(x + iw + gap, v.Y, tw + 1, v.Height), StringAlignment.Near, StringAlignment.Center);
+        }
+
+        protected override void DrawFocus(Graphics g) { W.Ring(g, Visual, 7 * S); }
     }
 
     // ---------------------------------------------------------------- slider
@@ -1475,14 +1679,14 @@ internal static class GlowSettings
             e.Handled = true;
         }
 
-        PointF Thumb { get { return new PointF((X0 + Frac * TrackW) * S, 33 * S); } }
+        PointF Thumb { get { return new PointF((X0 + Frac * TrackW) * S, 35 * S); } }
 
         protected override void Draw(Graphics g)
         {
-            DrawText(g, label, F.Body, P.Text, L(X0, 0, TrackW, 17), StringAlignment.Near, StringAlignment.Center);
-            DrawText(g, fmt(val), F.Mono, P.Muted, L(X0, 0, TrackW, 17), StringAlignment.Far, StringAlignment.Center);
-            FillRound(g, P.Track, L(X0, 31, TrackW, 4), 2 * S);
-            FillRound(g, P.Accent, L(X0, 31, Frac * TrackW, 4), 2 * S);
+            DrawText(g, label, F.Label, P.Text, L(X0, 0, TrackW, 20), StringAlignment.Near, StringAlignment.Center);
+            DrawText(g, fmt(val), F.Mono, P.Muted, L(X0, 0, TrackW, 20), StringAlignment.Far, StringAlignment.Center);
+            FillRound(g, P.Track, L(X0, 33, TrackW, 4), 2 * S);
+            FillRound(g, P.Accent, L(X0, 33, Frac * TrackW, 4), 2 * S);
             PointF c = Thumb;
             Dot(g, Color.FromArgb(60, 0, 0, 0), c.X, c.Y + S, 9 * S);              // 0 1px 3px shadow
             Dot(g, Color.FromArgb(64, 0, 0, 0), c.X, c.Y, 9 * S);                  // 0 0 0 1px ring
@@ -1531,7 +1735,7 @@ internal static class GlowSettings
             FillRound(g, Value, sw, 6 * S);
             StrokeRound(g, Color.FromArgb(51, 255, 255, 255), sw, 6 * S, Hair);
             TopEdge(g, Color.FromArgb(64, 255, 255, 255), sw, 6 * S, Hair);
-            DrawText(g, label, F.Body, P.Text, L(46, 0, LW - 46 - 110, LH), StringAlignment.Near, StringAlignment.Center);
+            DrawText(g, label, F.Label, P.Text, L(46, 0, LW - 46 - 110, LH), StringAlignment.Near, StringAlignment.Center);
             DrawText(g, "\uE76C", F.Ic10, P.Muted, L(LW - 20, 0, 12, LH), StringAlignment.Center, StringAlignment.Center);
             DrawText(g, GlowConfig.Hex(Value), F.Mono, P.Muted, L(LW - 132, 0, 100, LH), StringAlignment.Far, StringAlignment.Center);
         }
@@ -1604,11 +1808,11 @@ internal static class GlowSettings
             TopEdge(g, P.Hi, pill, 5 * S, Hair);
             for (int i = 0; i < 2; i++) {
                 RectangleF cell = new RectangleF(v.X + 2 * S + i * segW, v.Y, segW, v.Height);
-                float tw = W.Measure(Names[i], F.Small), cw = 13 * S + tw;
+                float tw = W.Measure(Names[i], F.Hint), cw = 13 * S + tw;
                 float x = cell.X + (cell.Width - cw) / 2;
                 Dot(g, i == 0 ? W.Cfg.BlockedColor : W.Cfg.DoneColor, x + 3.5f * S, cell.Y + cell.Height / 2, 3.5f * S);
                 Color fg = Mix(P.Muted, P.SelText, 1 - Math.Min(1, Math.Abs(t - i)));
-                DrawText(g, Names[i], F.Small, fg, new RectangleF(x + 13 * S, cell.Y, tw + 1, cell.Height), StringAlignment.Near, StringAlignment.Center);
+                DrawText(g, Names[i], F.Hint, fg, new RectangleF(x + 13 * S, cell.Y, tw + 1, cell.Height), StringAlignment.Near, StringAlignment.Center);
             }
             if (HoverT > 0) FillRound(g, Fade(P.Hover, HoverT * .6f), v, 7 * S);
         }
@@ -1850,8 +2054,8 @@ internal static class GlowSettings
                     break;
             }
             if (DotArea.Contains(Clip)) return;
-            DrawText(g, head, F.State, P.Text, L(26, 0, 220, LH), StringAlignment.Near, StringAlignment.Center);
-            DrawText(g, meta, F.MonoSmall, P.Muted, L(26, 0, LW - 34, LH), StringAlignment.Far, StringAlignment.Center);
+            DrawText(g, head, F.Label, P.Text, L(26, 0, 200, LH), StringAlignment.Near, StringAlignment.Center);
+            DrawText(g, meta, F.Mono, P.Muted, L(26, 0, LW - 34, LH), StringAlignment.Far, StringAlignment.Center);
         }
     }
 
@@ -1890,10 +2094,10 @@ internal static class GlowSettings
             Color c = ok ? P.Muted : P.Error;
             DrawText(g, ok ? "\uE73E" : "\uE7BA", F.Ic12, c, L(0, 0, 18, LH), StringAlignment.Near, StringAlignment.Center);
             // Text and numbers in two fonts share one baseline, centred on the text.
-            float baseline = (LH * S + Metric(F.Small, true) - Metric(F.Small, false)) / 2;
+            float baseline = (LH * S + Metric(F.Hint, true) - Metric(F.Hint, false)) / 2;
             float x = 18 * S, right = LW * S;
             for (int i = 0; i < parts.Length && x < right; i++) {
-                Font f = i % 2 == 1 ? F.Mono : F.Small;
+                Font f = i % 2 == 1 ? F.Mono : F.Hint;
                 float w = i == parts.Length - 1 ? right - x : W.Measure(parts[i], f);
                 float top = baseline - Metric(f, true);
                 DrawText(g, parts[i], f, c, new RectangleF(x, top, Math.Max(1, w + 1), LH * S), StringAlignment.Near, StringAlignment.Near);
@@ -1903,37 +2107,41 @@ internal static class GlowSettings
     }
 
     // ----------------------------------------------------------------- error
-    // Inline under the status, with an Open log link at its end.
+    // A line in the error colour, wrapped, with an optional link at its end:
+    // the error under the status (Open log), the toast note (Open notification
+    // settings), and a kind's "all channels off" warning (no link, static text).
     sealed class ErrorLine : GlassControl
     {
         string msg = "";
-        const string Link = "Open log";
-        const float LineH = 18.125f;     // 12.5 px at 1.45
+        readonly string glyph, link;
+        readonly Action act;
+        const float LineH = 19;     // 13 px at ~1.45
 
-        internal ErrorLine(Window w) : base(w, true)
+        internal ErrorLine(Window w, string glyph, string link, Action act) : base(w, link != null)
         {
-            AccessibleRole = AccessibleRole.Link;
-            AccAction = "Open log";
+            this.glyph = glyph; this.link = link; this.act = act;
+            AccessibleRole = link != null ? AccessibleRole.Link : AccessibleRole.StaticText;
+            AccAction = link;
         }
 
         internal void Set(string m)
         {
             msg = m ?? "";
-            AccessibleName = msg + " " + Link;
+            AccessibleName = link != null ? msg + " " + link : msg;
             Invalidate();
         }
 
-        internal override void Activate() { W.OpenLog(); }
+        internal override void Activate() { if (act != null) act(); }
 
         List<List<string>> Lines(float width)
         {
             List<string> tokens = new List<string>(msg.Split(new char[] { ' ' }, StringSplitOptions.RemoveEmptyEntries));
-            tokens.Add(Link);
+            if (link != null) tokens.Add(link);
             List<List<string>> lines = new List<List<string>>();
             List<string> cur = new List<string>();
-            float x = 0, space = W.Measure(" ", F.Err) / S;
+            float x = 0, space = W.Measure(" ", F.Hint) / S;
             for (int i = 0; i < tokens.Count; i++) {
-                float tw = W.Measure(tokens[i], i == tokens.Count - 1 ? F.ErrLink : F.Err) / S;
+                float tw = W.Measure(tokens[i], IsLink(i, tokens.Count) ? F.HintLink : F.Hint) / S;
                 if (cur.Count > 0 && x + space + tw > width) { lines.Add(cur); cur = new List<string>(); x = 0; }
                 if (cur.Count > 0) x += space;
                 cur.Add(tokens[i]);
@@ -1943,20 +2151,23 @@ internal static class GlowSettings
             return lines;
         }
 
+        // The link is always the last token, kept whole.
+        bool IsLink(int i, int count) { return link != null && i == count - 1; }
+
         internal float HeightFor(float width) { return Lines(width - 21).Count * LineH; }
 
         protected override void Draw(Graphics g)
         {
-            DrawText(g, "\uE783", F.Ic13, P.Error, L(3, 3.5f, 20, LineH), StringAlignment.Near, StringAlignment.Center);
+            DrawText(g, glyph, F.Ic13, P.Error, L(3, 3.5f, 20, LineH), StringAlignment.Near, StringAlignment.Center);
             List<List<string>> lines = Lines(LW - 6 - 21);
-            float space = W.Measure(" ", F.Err);
+            float space = W.Measure(" ", F.Hint);
             for (int li = 0; li < lines.Count; li++) {
                 float x = 24 * S;
                 for (int ti = 0; ti < lines[li].Count; ti++) {
-                    bool link = li == lines.Count - 1 && ti == lines[li].Count - 1;
-                    Font f = link ? F.ErrLink : F.Err;
+                    bool isLink = link != null && li == lines.Count - 1 && ti == lines[li].Count - 1;
+                    Font f = isLink ? F.HintLink : F.Hint;
                     float tw = W.Measure(lines[li][ti], f);
-                    DrawText(g, lines[li][ti], f, link ? Mix(P.Error, P.Text, HoverT * .5f) : P.Error,
+                    DrawText(g, lines[li][ti], f, isLink ? Mix(P.Error, P.Text, HoverT * .5f) : P.Error,
                          new RectangleF(x, (3 + li * LineH) * S, tw + 1, LineH * S), StringAlignment.Near, StringAlignment.Center);
                     x += tw + space;
                 }
@@ -2050,9 +2261,9 @@ internal static class GlowSettings
                 using (SolidBrush b = new SolidBrush(Fade(P.Line, 1 - hide))) g.FillRectangle(b, 0, 0, Width, Hair);
             }
             FillRound(g, Fade(P.Hover, HoverT), L(0, 0, LW, LH), 6 * S);
-            Dot(g, s.Kind == WaitKind.Blocked ? W.Cfg.BlockedColor : W.Cfg.DoneColor, 14 * S, 17 * S, 4 * S);
-            DrawText(g, s.Name, F.Strong, P.Text, L(30, 8, LW - 76, 17), StringAlignment.Near, StringAlignment.Center);
-            DrawText(g, meta, F.MonoSmall, P.Muted, L(30, 27, LW - 76, 15), StringAlignment.Near, StringAlignment.Center);
+            Dot(g, s.Kind == WaitKind.Blocked ? W.Cfg.BlockedColor : W.Cfg.DoneColor, 14 * S, 18 * S, 4 * S);
+            DrawText(g, s.Name, F.Label, P.Text, L(30, 8, LW - 76, 20), StringAlignment.Near, StringAlignment.Center);
+            DrawText(g, meta, F.Mono, P.Muted, L(30, 29, LW - 76, 17), StringAlignment.Near, StringAlignment.Center);
             RectangleF x = X;
             FillRound(g, Mix(Fade(P.FillOn, HoverT), Color.FromArgb(40, 0, 0, 0), PressT * .5f), x, 5 * S);
             DrawText(g, "\uE711", F.Ic9, Mix(P.Muted, P.Text, HoverT), x, StringAlignment.Center, StringAlignment.Center);

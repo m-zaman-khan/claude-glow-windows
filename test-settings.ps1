@@ -2,14 +2,16 @@
 <#
   test-settings.ps1 - the settings window (Glow.exe --settings): it opens, stays
   single-instance, never takes the overlay's mutex, idles at ~0% CPU, saves a
-  change through settings.ini, and ends its process when closed. Saves a
-  PrintWindow screenshot to $env:TEMP\glow-settings.png.
+  change through settings.ini, follows the round 3 type scale, exposes the six
+  Alerts chips and the "all channels off" warning, and ends its process when
+  closed. Saves a PrintWindow screenshot to $env:TEMP\glow-settings.png.
 
       powershell -ExecutionPolicy Bypass -File test-settings.ps1
 
   Uses a throwaway state dir. Never touches %LOCALAPPDATA%\claude-glow, the real
   Startup folder or StartupApproved, and starts no overlay (so nothing lights
-  the screen edges).
+  the screen edges). It never turns a Sound or Toast chip on, so it plays no
+  sound and shows no toast; Toast is only ever switched off.
 #>
 $ErrorActionPreference = 'Stop'
 
@@ -20,6 +22,8 @@ Add-Type -Namespace V -Name S -MemberDefinition @'
     [DllImport("oleacc.dll")] public static extern int AccessibleObjectFromWindow(System.IntPtr h, int id, ref System.Guid iid, [MarshalAs(UnmanagedType.IDispatch)] out object o);
     public delegate bool EnumProc(System.IntPtr h, System.IntPtr p);
     [DllImport("user32.dll")] public static extern bool EnumChildWindows(System.IntPtr h, EnumProc cb, System.IntPtr p);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(System.IntPtr h);
+    [DllImport("user32.dll")] public static extern uint GetDpiForWindow(System.IntPtr h);
     public struct RECT { public int L, T, R, B; }
 '@
 # Real pixels, not DPI-virtualised ones, for the screenshot.
@@ -38,30 +42,9 @@ $started = New-Object System.Collections.ArrayList
 
 try {
     # ---------------------------------------------------------------- build
-    # Once Glow.cs routes --settings to GlowSettings.Run, test the exe that ships.
-    # Until then, a throwaway Main that calls straight into the window.
-    $glowCs = Join-Path $PSScriptRoot 'Glow.cs'
-    if ((Get-Content -LiteralPath $glowCs -Raw) -match 'GlowSettings\.Run') {
-        . (Join-Path $PSScriptRoot 'hooks-lib.ps1')
-        $exe = Build-GlowExe -SourcePath $glowCs -OutputPath (Join-Path $tmp 'Glow.exe')
-        $argLine = "--settings -StateDir `"$sd`""
-    } else {
-        $exe  = Join-Path $tmp 'Glow.exe'
-        $main = Join-Path $tmp 'SettingsHarness.cs'
-        Set-Content -LiteralPath $main -Encoding ASCII -Value @'
-static class SettingsHarness {
-    [System.STAThread]
-    static int Main(string[] a) { return GlowSettings.Run(GlowPaths.Resolve(GlowArgs.Value(a, "StateDir"))); }
-}
-'@
-        $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-        if (-not (Test-Path -LiteralPath $csc)) { $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319\csc.exe' }
-        $out = & $csc /nologo /target:winexe /optimize+ /out:"$exe" /r:System.dll /r:System.Drawing.dll `
-                      /r:System.Windows.Forms.dll /r:System.Management.dll `
-                      (Join-Path $PSScriptRoot 'GlowShared.cs') (Join-Path $PSScriptRoot 'GlowSettings.cs') $main 2>&1
-        if (-not (Test-Path -LiteralPath $exe)) { $exe = $null; Write-Host ($out | Out-String) }
-        $argLine = "-StateDir `"$sd`""
-    }
+    . (Join-Path $PSScriptRoot 'hooks-lib.ps1')
+    $exe = Build-GlowExe -SourcePath (Join-Path $PSScriptRoot 'Glow.cs') -OutputPath (Join-Path $tmp 'Glow.exe')
+    $argLine = "--settings -StateDir `"$sd`""
     if (-not $exe) { Write-Host 'FAIL could not compile the settings window' -ForegroundColor Red; exit 1 }
     Write-Host "window under test: $exe $argLine"
 
@@ -71,9 +54,33 @@ static class SettingsHarness {
     $GS  = $asm.GetType('GlowSettings')
     $np  = [Reflection.BindingFlags]'NonPublic, Static'
 
+    # ------------------------------------------------------------ type scale
+    # Straight from the exe's own font set and palette (round 3, treatment B).
+    Write-Host 'type scale'
+    $ni = [Reflection.BindingFlags]'NonPublic, Instance'
+    $FontsT = $GS.GetNestedType('Fonts', [Reflection.BindingFlags]'NonPublic')
+    $fonts = [Activator]::CreateInstance($FontsT, $ni, $null, [object[]]@([single]1), $null)
+    function Font-Of([string] $n) { $FontsT.GetField($n, $ni).GetValue($fonts) }
+    $title = Font-Of 'Title'; $label = Font-Of 'Label'; $hint = Font-Of 'Hint'; $mono = Font-Of 'Mono'
+    Assert ("section titles: 15 px semibold display ({0} {1})" -f $title.Name, $title.Size) ($title.Size -eq 15 -and $title.Name -match 'Display Semib|Semibold')
+    Assert ("labels: 14 px semibold ({0} {1})" -f $label.Name, $label.Size)                ($label.Size -eq 14 -and $label.Name -match 'Semibold')
+    Assert ("hints: 13 px regular ({0} {1})" -f $hint.Name, $hint.Size)                    ($hint.Size -eq 13 -and $hint.Name -notmatch 'Semib')
+    Assert ("numbers: Cascadia Mono 12.5 px ({0} {1})" -f $mono.Name, $mono.Size)          ($mono.Size -eq 12.5 -and $mono.Name -match 'Cascadia Mono|Consolas')
+    $sizes = @($FontsT.GetFields($ni) | Where-Object { $_.FieldType -eq [Drawing.Font] -and $_.Name -notlike 'Ic*' } |
+               ForEach-Object { $_.GetValue($fonts).Size } | Sort-Object -Unique)
+    Assert ("no text outside the scale (sizes: {0})" -f ($sizes -join ', ')) (@($sizes | Where-Object { $_ -notin 12.5, 13, 14, 15 }).Count -eq 0)
+    $fonts.Dispose()
+    $PalT = $GS.GetNestedType('Palette', [Reflection.BindingFlags]'NonPublic')
+    function Hex($pal, [string] $n) { $c = $PalT.GetField($n, $ni).GetValue($pal); '{0:X2}{1:X2}{2:X2}' -f $c.R, $c.G, $c.B }
+    $dark  = $PalT.GetMethod('Make', $np).Invoke($null, [object[]]@($true, $true, $false))
+    $light = $PalT.GetMethod('Make', $np).Invoke($null, [object[]]@($false, $true, $false))
+    Assert 'dark: labels FAFAFA, hints D4D4D8'  ((Hex $dark 'Text') -eq 'FAFAFA' -and (Hex $dark 'Muted') -eq 'D4D4D8')
+    Assert 'light: labels 18181B, hints 3F3F46' ((Hex $light 'Text') -eq '18181B' -and (Hex $light 'Muted') -eq '3F3F46')
+
     # Nothing animates while the overlay is stopped and the preview isn't
-    # breathing, so the window should be fully idle for the CPU check.
-    Set-Content -LiteralPath (Join-Path $sd 'settings.ini') -Value 'pulse=false' -Encoding ASCII
+    # breathing, so the window should be fully idle for the CPU check. Toast
+    # starts on for answers, so the test can switch it off (never on).
+    Set-Content -LiteralPath (Join-Path $sd 'settings.ini') -Value 'pulse=false', 'toastDone=true' -Encoding ASCII
 
     # A throwaway user profile for the health line: GlowHealth finds config dirs
     # through USERPROFILE and CLAUDE_CONFIG_DIR, so the window is launched with
@@ -140,19 +147,38 @@ static class SettingsHarness {
     # Through the toggle's MSAA default action - what a screen reader does - which
     # also proves each control is exposed by name, role and value. (PowerShell's
     # managed UIA client doesn't bridge MSAA; Narrator's native UIA does.)
-    function Get-Accessible([IntPtr] $parent, [string] $name) {
+    # The child window whose accessible name matches: @{ H = hwnd; O = IAccessible }.
+    function Find-Child([IntPtr] $parent, [string] $name) {
         $kids = New-Object System.Collections.ArrayList
         [V.S]::EnumChildWindows($parent, { param($h, $l) [void]$kids.Add($h); $true }, [IntPtr]::Zero) | Out-Null
         $iid = [Guid]'618736e0-3c3d-11cf-810c-00aa00389b71'      # IAccessible
         foreach ($h in $kids) {
             $o = $null
             if ([V.S]::AccessibleObjectFromWindow($h, -4, [ref]$iid, [ref]$o) -ne 0) { continue }   # OBJID_CLIENT
-            # The comma: IAccessible is also enumerable, and PowerShell would unroll it.
-            if ((Acc $o 'accName') -like $name) { return ,$o }
+            if ((Acc $o 'accName') -like $name) { return @{ H = $h; O = $o } }
         }
         return $null
     }
+    function Get-Accessible([IntPtr] $parent, [string] $name) {
+        $c = Find-Child $parent $name
+        # The comma: IAccessible is also enumerable, and PowerShell would unroll it.
+        if ($c) { return ,$c.O } else { return $null }
+    }
     function Acc($o, [string] $member, [string] $how = 'GetProperty') { [__ComObject].InvokeMember($member, $how, $null, $o, @(0)) }
+    # A hidden control may have no window yet; either way it isn't shown.
+    function Test-Shown([IntPtr] $parent, [string] $name) {
+        $c = Find-Child $parent $name
+        return [bool]($c -and [V.S]::IsWindowVisible($c.H))
+    }
+    # Logical (96 dpi) height of a control's window.
+    function Get-LogicalHeight([IntPtr] $parent, [string] $name) {
+        $c = Find-Child $parent $name
+        if (-not $c) { return 0 }
+        $rc = New-Object V.S+RECT
+        [V.S]::GetWindowRect($c.H, [ref]$rc) | Out-Null
+        return ($rc.B - $rc.T) * 96.0 / [V.S]::GetDpiForWindow($c.H)
+    }
+    function Get-Ini { Get-Content -LiteralPath (Join-Path $sd 'settings.ini') -Raw }
 
     $pulse = Get-Accessible $hwnd 'Slow pulse while blocked'
     Assert 'the pulse toggle is exposed by name, as a check button' ($null -ne $pulse -and (Acc $pulse 'accRole') -eq 44)
@@ -170,6 +196,54 @@ static class SettingsHarness {
     }
     $slider = Get-Accessible $hwnd 'Intensity'
     Assert 'the intensity slider reports its value (55%)' ($null -ne $slider -and (Acc $slider 'accValue') -eq '55%')
+
+    $ph = Get-LogicalHeight $hwnd 'Slow pulse while blocked'
+    $sh = Get-LogicalHeight $hwnd 'Start with Windows'
+    Assert ("toggle rows are at least 54 px tall (pulse {0:N0}, start with Windows {1:N0})" -f $ph, $sh) ($ph -ge 54 -and $sh -ge 54)
+
+    # ---------------------------------------------------------------- alerts
+    # Six chips, each a check button named for its channel and kind. The ini
+    # starts with the defaults plus toastDone=true.
+    Write-Host 'alerts'
+    $expect = [ordered]@{
+        'Glow when Claude is blocked' = $true;  'Sound when Claude is blocked' = $false;  'Toast when Claude is blocked' = $false
+        'Glow when an answer is ready' = $true; 'Sound when an answer is ready' = $false; 'Toast when an answer is ready' = $true
+    }
+    $chip = @{}
+    foreach ($n in $expect.Keys) { $chip[$n] = Get-Accessible $hwnd $n }
+    Assert 'all six chips are exposed by name, as check buttons' (
+        @($expect.Keys | Where-Object { $null -eq $chip[$_] -or (Acc $chip[$_] 'accRole') -ne 44 }).Count -eq 0)
+    function Is-Checked([string] $n) { $chip[$n] -and ((Acc $chip[$n] 'accState') -band 0x10) -ne 0 }
+    Assert 'each reads checked exactly when its channel is on' (
+        @($expect.Keys | Where-Object { (Is-Checked $_) -ne $expect[$_] }).Count -eq 0)
+    function Toggle([string] $n) { Acc $chip[$n] 'accDoDefaultAction' 'InvokeMethod' | Out-Null; Start-Sleep -Milliseconds 300 }
+
+    if ($chip['Glow when Claude is blocked']) {
+        Toggle 'Glow when Claude is blocked'
+        Assert 'Glow off for blocked writes glowBlocked=false'  ((Get-Ini) -match '(?m)^glowBlocked=false\s*$')
+        Assert 'and the chip reads unchecked'                   (-not (Is-Checked 'Glow when Claude is blocked'))
+        Toggle 'Glow when Claude is blocked'
+        Assert 'Glow back on writes glowBlocked=true'           ((Get-Ini) -match '(?m)^glowBlocked=true\s*$')
+        Remove-Item -LiteralPath (Join-Path $sd 'preview') -ErrorAction SilentlyContinue
+    }
+
+    $warnDone = 'Answers will arrive silently. Turn one on if you want to know.'
+    $warnBlocked = "You won't be told when Claude is blocked."
+    Assert 'no warning while every kind has a channel on' (-not (Test-Shown $hwnd $warnDone) -and -not (Test-Shown $hwnd $warnBlocked))
+    if ($chip['Glow when an answer is ready'] -and $chip['Toast when an answer is ready']) {
+        Toggle 'Glow when an answer is ready'
+        Assert 'Glow off for answers writes glowDone=false'     ((Get-Ini) -match '(?m)^glowDone=false\s*$')
+        Assert 'no warning while Toast is still on'             (-not (Test-Shown $hwnd $warnDone))
+        Toggle 'Toast when an answer is ready'
+        Assert 'Toast off for answers writes toastDone=false'   ((Get-Ini) -match '(?m)^toastDone=false\s*$')
+        $w = Get-Accessible $hwnd $warnDone
+        Assert 'all three off: the warning shows'               (Test-Shown $hwnd $warnDone)
+        Assert 'as static text'                                 ($null -ne $w -and (Acc $w 'accRole') -eq 41)
+        Assert 'only for that kind'                             (-not (Test-Shown $hwnd $warnBlocked))
+        Toggle 'Glow when an answer is ready'
+        Assert 'turning one back on hides it'                   (-not (Test-Shown $hwnd $warnDone))
+        Remove-Item -LiteralPath (Join-Path $sd 'preview') -ErrorAction SilentlyContinue
+    }
 
     # ----------------------------------------------------------- health line
     Write-Host 'health line'
