@@ -81,6 +81,10 @@ $stopFail = @(@($s.hooks.StopFailure)[0]['hooks'])[0]
 Assert 'a permission request marks it blocked at once'     ($null -ne $permReq -and @($permReq['args'])[-1] -eq 'on')
 Assert 'a denied permission clears it'                     ($null -ne $permDen -and @($permDen['args'])[-1] -eq 'off')
 Assert 'a turn that died on an API error still glows done' ($null -ne $stopFail -and @($stopFail['args'])[-1] -eq 'done')
+# PermissionDenied is the auto-mode classifier saying no. Esc, or No on a
+# permission dialog, fires Interrupt instead.
+$interrupt = @(@($s.hooks.Interrupt)[0]['hooks'])[0]
+Assert 'pressing Esc or saying No (Interrupt) clears it'   ($null -ne $interrupt -and @($interrupt['args'])[-1] -eq 'off')
 
 Write-Host 'idempotent'
 $twice = Roundtrip (Merge-GlowHook -Settings $s -LauncherPath $launcher)
@@ -135,26 +139,46 @@ Assert 'uninstall strips wsl entries'  ((Count-GlowHook (Roundtrip (Remove-GlowH
 Write-Host 'settings path resolution'
 # Claude Code honours CLAUDE_CONFIG_DIR. Ignoring it writes the hooks somewhere
 # Claude Code never reads, and the glow silently never fires - which is exactly
-# what happened on the first real install.
+# what happened on the first real install. A fake profile stands in for
+# %USERPROFILE%, so the real .claude folders are never read here.
+$prof = Join-Path $env:TEMP "claude-glow-profile-$PID"
+Remove-Item $prof -Recurse -Force -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Path $prof -Force | Out-Null
 $savedCfg = $env:CLAUDE_CONFIG_DIR
 try {
     Remove-Item Env:\CLAUDE_CONFIG_DIR -ErrorAction SilentlyContinue
-    $default = [System.IO.Path]::Combine($env:USERPROFILE, '.claude\settings.json')
+    $default = [System.IO.Path]::Combine($prof, '.claude\settings.json')
     Assert 'unset gives just the default' (
-        (@(Get-GlowSettingsPath).Count -eq 1) -and (@(Get-GlowSettingsPath)[0] -eq $default))
+        (@(Get-GlowSettingsPath -UserProfile $prof).Count -eq 1) -and (@(Get-GlowSettingsPath -UserProfile $prof)[0] -eq $default))
+    Assert 'defaults to %USERPROFILE%' (
+        @(Get-GlowSettingsPath)[0] -eq [System.IO.Path]::Combine($env:USERPROFILE, '.claude\settings.json'))
     # A drive that does not exist on this machine: the resolver must not care.
     $env:CLAUDE_CONFIG_DIR = 'Q:\alt\.claude-alt'
-    $both = @(Get-GlowSettingsPath)
+    $both = @(Get-GlowSettingsPath -UserProfile $prof)
     Assert 'set gives BOTH, so an IDE extension on the default is wired too' ($both.Count -eq 2)
     Assert '  default first'          ($both[0] -eq $default)
     Assert '  CLAUDE_CONFIG_DIR next' ($both[1] -eq 'Q:\alt\.claude-alt\settings.json')
-    $env:CLAUDE_CONFIG_DIR = [System.IO.Path]::Combine($env:USERPROFILE, '.claude')
-    Assert 'pointing at the default is not duplicated' (@(Get-GlowSettingsPath).Count -eq 1)
+    $env:CLAUDE_CONFIG_DIR = [System.IO.Path]::Combine($prof, '.claude')
+    Assert 'pointing at the default is not duplicated' (@(Get-GlowSettingsPath -UserProfile $prof).Count -eq 1)
     $env:CLAUDE_CONFIG_DIR = '   '
-    Assert 'blank falls back to the default alone' (@(Get-GlowSettingsPath).Count -eq 1)
+    Assert 'blank falls back to the default alone' (@(Get-GlowSettingsPath -UserProfile $prof).Count -eq 1)
+
+    # Other .claude-* config folders (a second account, say) are wired too, but
+    # only ones that hold a settings.json: a backup or an empty folder is not a
+    # config Claude Code reads.
+    Remove-Item Env:\CLAUDE_CONFIG_DIR -ErrorAction SilentlyContinue
+    New-Item -ItemType Directory -Path (Join-Path $prof '.claude-x'), (Join-Path $prof '.claude-y') -Force | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $prof '.claude-x\settings.json'), '{}')
+    $more = @(Get-GlowSettingsPath -UserProfile $prof)
+    Assert 'an existing .claude-x\settings.json is included' ($more -contains (Join-Path $prof '.claude-x\settings.json'))
+    Assert '  after the default'                             ($more[0] -eq $default -and $more.Count -eq 2)
+    Assert '  a .claude-y with no settings.json is not'      (-not ($more -like '*.claude-y*'))
+    $env:CLAUDE_CONFIG_DIR = Join-Path $prof '.claude-x'
+    Assert '  and CLAUDE_CONFIG_DIR naming it is not doubled' (@(Get-GlowSettingsPath -UserProfile $prof).Count -eq 2)
 } finally {
     if ($null -eq $savedCfg) { Remove-Item Env:\CLAUDE_CONFIG_DIR -ErrorAction SilentlyContinue }
     else { $env:CLAUDE_CONFIG_DIR = $savedCfg }
+    Remove-Item $prof -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 Write-Host 'settings file encoding'
@@ -268,6 +292,20 @@ Invoke-Session 'sess-ccc' 'off'
 Assert 'off clears the finished marker too' (
     -not (Test-Path (Join-Path $sessions 'sess-ccc.done')))
 
+# PermissionRequest and the permission_prompt notification both send "on" for
+# one dialog, seconds apart. Rewriting the marker reset its age below the grace:
+# the glow went dark, relit, and sounded twice.
+$repeat = Join-Path $sessions 'sess-rep'
+Invoke-Session 'sess-rep' 'on'
+[System.IO.File]::SetLastWriteTimeUtc($repeat, [DateTime]::UtcNow.AddSeconds(-30))
+$first = [System.IO.File]::GetLastWriteTimeUtc($repeat)
+Invoke-Session 'sess-rep' 'on'
+Assert 'a repeated on keeps the first timestamp'         ([System.IO.File]::GetLastWriteTimeUtc($repeat) -eq $first)
+Invoke-Session 'sess-rep' 'off'
+Invoke-Session 'sess-rep' 'on'
+Assert 'after off, a new wait gets a fresh one'           (([DateTime]::UtcNow - [System.IO.File]::GetLastWriteTimeUtc($repeat)).TotalSeconds -lt 10)
+Invoke-Session 'sess-rep' 'off'
+
 Invoke-Session 'sess-ddd' 'done'
 Invoke-Session 'sess-ddd' 'on'
 Invoke-Session 'sess-ddd' 'end'
@@ -299,6 +337,20 @@ $shBytes = [System.IO.File]::ReadAllBytes($L.Sh)
 # /bin/sh rejects a shebang line ending in CR, and this file is written from Windows.
 Assert 'glow.sh has LF line endings' (-not ($shBytes -contains [byte] 13))
 Assert 'glow.sh has no BOM' (-not ($shBytes[0] -eq 0xEF -and $shBytes[1] -eq 0xBB -and $shBytes[2] -eq 0xBF))
+
+# --- heartbeat ---------------------------------------------------------------
+# The settings window's health line reads when a hook last ran from this file.
+# Every action touches it, with a cmd builtin: no extra process.
+Write-Host 'glow.cmd touches heartbeat'
+$heartbeat = Join-Path $stateDir 'heartbeat'
+foreach ($action in 'on', 'done', 'off', 'end') {
+    if (Test-Path -LiteralPath $heartbeat) { [System.IO.File]::SetLastWriteTimeUtc($heartbeat, [DateTime]::UtcNow.AddHours(-1)) }
+    Invoke-Session 'sess-hb' $action
+    $age = if (Test-Path -LiteralPath $heartbeat) { ([DateTime]::UtcNow - [System.IO.File]::GetLastWriteTimeUtc($heartbeat)).TotalSeconds } else { 1e9 }
+    Assert "  on $action" ($age -lt 10)
+}
+Assert '  and it stays empty' ((Get-Item -LiteralPath $heartbeat).Length -eq 0)
+Invoke-Session 'sess-hb' 'off'
 
 # --- the project in the marker ---------------------------------------------
 # The waiting list names each session by its project, read from the marker's one
@@ -332,6 +384,7 @@ $sh = Get-Command sh -ErrorAction SilentlyContinue
 if ($sh) {
     $prevSid = $env:CLAUDE_CODE_SESSION_ID; $prevPd = $env:CLAUDE_PROJECT_DIR
     $env:CLAUDE_CODE_SESSION_ID = 'sess-sh'; $env:CLAUDE_PROJECT_DIR = '/home/u/my proj'
+    [System.IO.File]::SetLastWriteTimeUtc((Join-Path $stateDir 'heartbeat'), [DateTime]::UtcNow.AddHours(-1))
     try { & $sh.Source ($L.Sh -replace '\\', '/') 'on' 2>&1 | Out-Null }
     finally {
         if ($null -eq $prevSid) { Remove-Item Env:\CLAUDE_CODE_SESSION_ID } else { $env:CLAUDE_CODE_SESSION_ID = $prevSid }
@@ -339,7 +392,16 @@ if ($sh) {
     }
     Assert 'glow.sh records the project too' (
         (Get-Content -LiteralPath (Join-Path $sessions 'sess-sh') -TotalCount 1 -ErrorAction SilentlyContinue) -eq '/home/u/my proj')
-    Remove-Item -LiteralPath (Join-Path $sessions 'sess-sh') -Force -ErrorAction SilentlyContinue
+    Assert 'glow.sh touches heartbeat too' (
+        ([DateTime]::UtcNow - [System.IO.File]::GetLastWriteTimeUtc((Join-Path $stateDir 'heartbeat'))).TotalSeconds -lt 10)
+    $shMarker = Join-Path $sessions 'sess-sh'
+    [System.IO.File]::SetLastWriteTimeUtc($shMarker, [DateTime]::UtcNow.AddSeconds(-30))
+    $shFirst = [System.IO.File]::GetLastWriteTimeUtc($shMarker)
+    $env:CLAUDE_CODE_SESSION_ID = 'sess-sh'
+    try { & $sh.Source ($L.Sh -replace '\\', '/') 'on' 2>&1 | Out-Null }
+    finally { if ($null -eq $prevSid) { Remove-Item Env:\CLAUDE_CODE_SESSION_ID } else { $env:CLAUDE_CODE_SESSION_ID = $prevSid } }
+    Assert 'glow.sh: a repeated on keeps the first timestamp' ([System.IO.File]::GetLastWriteTimeUtc($shMarker) -eq $shFirst)
+    Remove-Item -LiteralPath $shMarker -Force -ErrorAction SilentlyContinue
 } else {
     Write-Host '  skip glow.sh run (no sh on PATH)'
 }

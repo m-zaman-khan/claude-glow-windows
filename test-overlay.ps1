@@ -354,6 +354,21 @@ Assert 'a preview backdated 4s leaves the edges dark' (Test-Dark $old $before)
 Remove-Item -LiteralPath $preview -Force -ErrorAction SilentlyContinue
 
 Write-Host ''
+Write-Host '=== tray Show on screen is a 3 s preview, not a flag ==='
+# A flag stays until Dismiss all, and one written while paused lit the screen
+# indefinitely the moment the pause ended.
+$before = Get-EdgeSample
+[V.W]::PostMessage($owner, 0x0111, [IntPtr] 100, [IntPtr]::Zero) | Out-Null   # WM_COMMAND, CMD_TEST
+Start-Sleep -Milliseconds 800
+$shown = Get-EdgeSample
+Assert 'it writes a blocked preview'   ((Test-Path $preview) -and ([IO.File]::ReadAllText($preview).Trim() -eq 'blocked'))
+Assert 'and no manual flag'            (-not (Test-Path $flag))
+Assert 'the edges light'               (Test-Lit $shown $before)
+Start-Sleep -Milliseconds 3500
+Assert 'and go dark by themselves'     (Test-Dark (Get-EdgeSample) $before)
+Remove-Item -LiteralPath $preview -Force -ErrorAction SilentlyContinue
+
+Write-Host ''
 Write-Host '=== garbage in settings.ini ==='
 $errors = Get-LogCount 'ERROR'
 $rng = New-Object byte[] 512

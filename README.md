@@ -115,11 +115,13 @@ The installer:
 1. Closes any running overlay and settings window so `Glow.exe` can be replaced,
    holding the hooks off until it is done
 2. Merges the hook wiring into every user-settings file Claude Code might read
-   here — `%USERPROFILE%\.claude\settings.json`, plus `CLAUDE_CONFIG_DIR`'s if
-   you have that set (a timestamped backup is written alongside each first).
-   Both are wired because `CLAUDE_CONFIG_DIR` is per-process: a terminal
-   launched with it set points elsewhere, while an IDE extension started from
-   the Start menu still reads the default.
+   here — `%USERPROFILE%\.claude\settings.json`, `CLAUDE_CONFIG_DIR`'s if you
+   have that set, and each other `%USERPROFILE%\.claude-*` folder that holds a
+   `settings.json`, such as a second account's (a timestamped backup is written
+   alongside each first). They are all wired because `CLAUDE_CONFIG_DIR` is
+   per-process: a terminal launched with it set points elsewhere, while an IDE
+   extension started from the Start menu still reads the default. A `.claude-*`
+   folder with no `settings.json`, such as a backup, is left alone.
 3. Adds **Claude Code Glow** to the Start menu, opening the settings window
 4. Adds a shortcut to your Startup folder so the overlay returns after a reboot,
    and marks it enabled — if Task Manager's Startup apps had switched it off,
@@ -207,8 +209,9 @@ Right-click it for:
 - **One row per waiting session**, e.g. `alpha · blocked 3m 12s` — click a row
   to dismiss just that session
 - **Dismiss all** — clear every waiting session at once, the same as a left-click
-- **Show on screen** — light the edges by hand, to check the overlay without
-  waiting on Claude; Dismiss all clears it
+- **Show on screen** — light the edges in the blocked colour for about 3 s, to
+  check the overlay without waiting on Claude. Like the window's, it shows even
+  while paused
 - **Pause for 1 hour / Resume** — nothing glows or sounds for an hour, for demos
   and screen shares. The window shows the same pause, and it survives an overlay
   restart. For longer, stop it.
@@ -247,7 +250,8 @@ screen, and the settings window reads and writes the rest.
 | `stopped` | Stop, tray Exit | Stopped on purpose: the hooks leave it off |
 | `paused` | Pause for 1 hour | The UTC time the pause ends |
 | `preview` | the settings window | Light the edges while you adjust. Ignored once older than 3 s, so a crashed window cannot leave the screen lit. |
-| `glow` | tray Show on screen, or you | Manual test flag. Empty means blocked, `done` means answer ready. |
+| `glow` | you | Manual test flag. Empty means blocked, `done` means answer ready. Stays until Dismiss all. |
+| `heartbeat` | every hook action | Empty. Its timestamp is when a hook last ran, for the window's health line. |
 | `pid`, `claude-glow.log` | the overlay | |
 
 **The hooks** run a small generated launcher with `on`, `done`, `off` or `end`,
@@ -274,6 +278,12 @@ The same job costs ~48ms through `cscript` reading the stdin payload, and
 ~160ms booting PowerShell — both measured. `CLAUDE_CODE_SESSION_ID` is
 undocumented, so if it ever disappears the key degrades to `CLAUDE_PROJECT_DIR`
 and then to a single shared slot: coarser, never dark.
+
+Every action first touches `heartbeat`, with a `cmd` builtin redirect, so it
+costs no extra process. `on` leaves a block that is already there alone:
+`PermissionRequest` and the `permission_prompt` notification both send it for one
+dialog, seconds apart, and a fresh timestamp would drop the wait back under the
+grace, so the glow went dark, relit and sounded twice.
 
 `on` and `done` also write `CLAUDE_PROJECT_DIR` into the marker — that is where
 the [waiting list](#the-waiting-list) gets its names — with `cmd`'s delayed
@@ -377,7 +387,8 @@ waiting, blocked wins and the edges are orange. Both colours can be changed.
 | `PermissionRequest` | blocked | The permission dialog just appeared. The notification above can arrive seconds later and stays only as a backstop |
 | `UserPromptSubmit` | off | You sent a prompt — Claude is working again |
 | `PostToolUse` | off | A tool finished; covers the "you approved a permission" case, since no hook fires at the approve-click moment |
-| `PermissionDenied` | off | You said no. Nothing used to fire here, so a denied permission left the glow lit |
+| `PermissionDenied` | off | Auto mode's classifier denied a call. It does not fire when you deny a dialog yourself |
+| `Interrupt` | off | You pressed Esc or said No to a permission dialog. Without it a denied permission left the glow lit until the next tool call. Claude Code 2.1.346 accepts this hook; that it fires on a real click is not verified live |
 | `SessionEnd` | off | Session closed |
 | *dismiss, in the window or the tray* | off | You are telling it you have seen it |
 
@@ -403,6 +414,25 @@ kind of waiting it is:
 The grace means answering straight away never flashes at you. The TTL means a
 tab you finished with stops asking for attention. Nothing else is inferred.
 
+**An answer that arrives while you are away still glows when you are back.**
+Away means the workstation is locked, or there has been no keyboard or mouse
+input for 2 minutes. While you are away, finished-turn markers are kept rather
+than swept; when you return, each one kept back glows again for one TTL and the
+log says `back    re-showing 2 finished turn(s)`. A night away ends in one 5 s
+blue glow. Blocks need none of this, as they never expire.
+
+**A session killed outright no longer holds the screen.** Claude Code keeps a
+small file per running session, `<config dir>\sessions\<pid>.json`, with its
+session id, process id and process start time. While anything is waiting, the
+overlay reads those files every 5 s or so, in `.claude`, each `.claude-*` folder
+and `CLAUDE_CONFIG_DIR`. A block whose session's process has died — or whose pid
+now belongs to a newer process — is swept, and the log says
+`swept   <name> (session ended without SessionEnd)`. A block with no session file
+is kept, which covers WSL, older Claude Code versions and anything else that does
+not write one. Finished turns are never swept this way: with `claude -p` the
+process ends the moment the turn does, and that answer must still show. The
+overlay only reads Claude Code's files, and never changes them.
+
 When you know you have seen everything, left-click the tray icon (or **Dismiss
 all**) to clear the lot, or dismiss sessions one at a time from the waiting list.
 
@@ -413,10 +443,13 @@ waiting session. Each row shows the project's folder name (the window shows the
 full path in a tooltip), whether it is blocked or has an answer ready, and how
 long it has waited, e.g. `3m 12s`.
 
-The name comes from the hook, which writes `CLAUDE_PROJECT_DIR` into the
-session's marker. A marker without one — from an older launcher, or with the
-variable unset — shows the first 8 characters of the session id instead. The
-overlay's `glow ON` log line uses the same names.
+Each row is named after the session's own name in Claude Code — the one you
+gave it, or the title Claude Code generated — read from the same session files as
+the [dead-session sweep](#which-events-fire-the-glow). Without one, it falls back
+to the project folder, which the hook writes into the session's marker from
+`CLAUDE_PROJECT_DIR`. A marker with neither — from an older launcher, or with the
+variable unset — shows the first 8 characters of the session id. The overlay's
+`glow ON` log line uses the same names.
 
 Dismissing a row — its button in the window, or a click in the tray — deletes
 that session's markers only, and the glow updates on the next tick. If that
@@ -439,6 +472,12 @@ visibly waiting (after the grace), never on repeat, and several sessions arrivin
 within about 2 s play one sound. It is silent while paused or stopped, and for
 Show on screen and previews. Turning a toggle on plays it once, so you know what
 you chose.
+
+It also holds off whenever Windows says it is not taking notifications
+(`SHQueryUserNotificationState` anything but "accepts notifications"): a
+presentation, a full-screen app, quiet hours, a locked screen. The glow still
+shows, and the log says `sound   skipped (do not disturb)`. How Windows 11's Do
+Not Disturb maps onto that state is best effort, not verified on every build.
 
 **The pulse is on by default, for blocked only.** The glow eases between about
 half and full intensity on a 4 s cycle (`pulseMs`), so "needs you" shows as
@@ -494,6 +533,7 @@ arguments.
 | `--settings` | Open the settings window instead of the overlay. The Start menu entry runs this. |
 | `--ensure` | Start the overlay if it is not running and was not stopped on purpose, then exit. The hooks run this. |
 | `-StateDir <dir>` | Use another state directory, with its own settings, sessions, log and instance. The tests use this so they never touch a real install. |
+| `-AwayTestMs <ms>` | Tests only: how long without input counts as away, instead of 2 minutes. |
 
 Keys and flags are case-insensitive, and take `-`, `--` or `/`.
 
@@ -515,7 +555,10 @@ wins over the file; that saving and loading round-trips every key; that every
 spelling of the default state directory is the same instance while a temp
 directory is another; that markers name their project, `&` and parentheses
 included; that spent answer-ready markers are swept; and that pause and preview
-expire when they should.
+expire when they should. Against fake Claude Code session files in a temp
+profile, it checks the session index — names, live, dead and reused pids, peer
+token files skipped — the dead-session sweep, the re-dating of finished turns
+after you were away, the do-not-disturb rule, and the health data.
 
 `test-hooks.ps1` covers the only part of this repo that can damage an existing
 config: it checks that merging is idempotent, that unrelated hooks survive both
@@ -525,7 +568,9 @@ It then drives the real generated launchers rather than trusting they say the
 right things: that two sessions in the *same* project get separate slots and one
 going quiet leaves its sibling waiting; that a path never survives into a
 filename as a colon (which would silently become an NTFS alternate data stream);
-that `CLAUDE_CONFIG_DIR` is honoured; and that both fallback rungs — no session
+that `CLAUDE_CONFIG_DIR` and other `.claude-*` folders are honoured; that every
+action touches `heartbeat` and a repeated `on` keeps the block's first
+timestamp; and that both fallback rungs — no session
 id, then no project dir — still light the screen rather than leaving it dark.
 With a real `Glow.exe` copied in, it checks the self-heal: `on` starts an overlay
 when none is running, `stopped` prevents it, and `off` and `end` never start one.
@@ -543,7 +588,9 @@ right, and nothing is drawn. Stop claude-glow before running it.
 Between them, `test-overlay.ps1` and `test-grace.ps1` also check, by pixel
 colour, both glow colours and that blocked wins; a live `settings.ini` change;
 pause and preview expiry; the pulse; one sound for several sessions at once; the
-colour surviving a monitor change; and that the overlay never loads WinForms.
+colour surviving a monitor change; a killed session's block swept within
+seconds; a finished turn re-shown after a lock and unlock; and that the overlay
+never loads WinForms.
 
 `test-settings.ps1` opens the settings window on a temp state directory and
 checks that it appears, that a second launch leaves one window, that an overlay
@@ -590,9 +637,10 @@ Get-Content "$env:LOCALAPPDATA\claude-glow\claude-glow.log" -Tail 40
 it won't clear and you want to know which session is still asking for you. The
 window's Waiting now list shows the same thing live.
 
-Startup config, the monitor layout it detected, every glow transition, sounds and
-tray actions. Repeated errors are collapsed to one line with a count, and the log
-is truncated at 1 MB on startup. Please include it in bug reports.
+Startup config, the monitor layout it detected, every glow transition, sounds,
+swept sessions, turns re-shown after you were away, and tray actions. Repeated
+errors are collapsed to one line with a count, and the log is truncated at 1 MB
+on startup. Please include it in bug reports.
 
 **Glow never appears.** Open **Claude Code Glow** from Start: the status says
 whether the overlay is running (Start brings it up) or paused. Then press **Show
@@ -600,8 +648,9 @@ on screen**. If the edges light, the overlay is fine and the problem is on the
 Claude Code side, so check that `%USERPROFILE%\.claude\settings.json` contains
 the hook entries.
 
-**Glow appears but doesn't clear.** A denied permission now clears it through
-`PermissionDenied`. On a Claude Code version without that hook, it clears on
+**Glow appears but doesn't clear.** Saying No to a permission dialog, or
+pressing Esc, clears it through `Interrupt`, and an auto-mode denial through
+`PermissionDenied`. On a Claude Code version without those hooks, it clears on
 the next tool call or turn instead. Either way, you can dismiss that session
 from the waiting list.
 
@@ -631,9 +680,19 @@ Once installed, nothing runs through PowerShell: the shortcuts and hooks start
   `CLAUDE_CODE_SESSION_ID` ever goes away, tracking silently drops to
   per-project: two sessions in the same folder would then share a slot. The glow
   still works; it just gets coarser.
-- **A session killed outright leaves its file behind**, since no `SessionEnd`
-  hook runs. An answer-ready marker expires by itself; a blocked one stays lit
-  until you dismiss it from the settings window or the tray.
+- **A session killed outright is swept only if Claude Code left a session file
+  for it.** Claude Code's `sessions\<pid>.json` files are undocumented; a block
+  from a session without one (WSL, an older version, the desktop app) stays lit
+  until you dismiss it from the settings window or the tray, as before.
+- **A call Claude Code auto-denies can light a brief orange glow.**
+  `PermissionRequest` also fires when Claude Code would deny a call that cannot
+  prompt, such as a tool that is not allowed in a scripted `claude -p` run. That
+  glow lasts until the next tool call completes or the session ends. It stays
+  wired because it lights every real prompt seconds sooner.
+- **The newer hook events need a recent Claude Code.** `PermissionRequest`,
+  `PermissionDenied`, `Interrupt` and `StopFailure` were tested on 2.1.346; an
+  older version ignores the ones it does not know, and the glow then clears a
+  little later, on the next tool call or turn.
 - **Self-healing is Windows-side only.** WSL hooks do not start the overlay; WSL
   sessions glow once it is running.
 - **Non-ASCII project names outside the console code page show as `?`** in the

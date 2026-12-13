@@ -64,9 +64,24 @@ $exe = Build-GlowExe -SourcePath (Join-Path (Split-Path -Parent $MyInvocation.My
                      -OutputPath (Join-Path $env:TEMP "claude-glow-grace-$PID.exe")
 if (-not $exe) { Write-Host 'FAIL could not compile Glow.cs' -ForegroundColor Red; exit 1 }
 
-# 2s grace, 3s ttl instead of 3s / 5s so the run stays short.
-$p = Start-Process $exe -PassThru -WindowStyle Hidden `
-     -ArgumentList '-GraceMs','2000','-DoneTtlMs','3000','-StateDir',$state
+# A fake profile, so the overlay reads Claude Code session files written here
+# and never the real %USERPROFILE%\.claude*.
+$prof     = Join-Path $state 'profile'
+$claudeSs = Join-Path $prof '.claude\sessions'
+New-Item -ItemType Directory -Path $claudeSs -Force | Out-Null
+
+# 2s grace, 3s ttl instead of 3s / 5s so the run stays short. -AwayTestMs: never
+# idle-away, or a quiet keyboard during the run would stop the sweeping tested
+# here; away is driven below by lock and unlock instead.
+$savedProfile = $env:USERPROFILE; $savedCfgDir = $env:CLAUDE_CONFIG_DIR
+try {
+    $env:USERPROFILE = $prof; Remove-Item Env:\CLAUDE_CONFIG_DIR -ErrorAction SilentlyContinue
+    $p = Start-Process $exe -PassThru -WindowStyle Hidden `
+         -ArgumentList '-GraceMs','2000','-DoneTtlMs','3000','-AwayTestMs','2147483647','-StateDir',$state
+} finally {
+    $env:USERPROFILE = $savedProfile
+    if ($null -ne $savedCfgDir) { $env:CLAUDE_CONFIG_DIR = $savedCfgDir }
+}
 Start-Sleep -Seconds 3
 $base = Get-Edge
 
@@ -110,21 +125,76 @@ Start-Sleep -Seconds 2
 Assert 'dark once the last one is dealt with'   (Test-Dark)
 
 Write-Host ''
+Write-Host '=== a session killed outright: its block is swept ==='
+# A stand-in for a Claude Code process, with the session file Claude Code keeps.
+$victim = Start-Process ping.exe -ArgumentList '-n', '60', '127.0.0.1' -PassThru -WindowStyle Hidden
+$vStart = (Get-Process -Id $victim.Id).StartTime.ToFileTimeUtc()
+[IO.File]::WriteAllText((Join-Path $claudeSs "$($victim.Id).json"),
+    ('{"pid":' + $victim.Id + ',"sessionId":"killed-sess","procStart":"' + $vStart + '","pidDomain":"win32:x","name":"Killed in a test"}'))
+New-Item -ItemType File -Path (Join-Path $sess 'killed-sess') -Force | Out-Null
+New-Item -ItemType File -Path (Join-Path $sess 'unknown-sess') -Force | Out-Null
+Start-Sleep -Seconds 3
+Assert 'a live session''s block stays'                 (Test-Path (Join-Path $sess 'killed-sess'))
+Stop-Process -Id $victim.Id -Force
+$sw = [Diagnostics.Stopwatch]::StartNew()
+while ((Test-Path (Join-Path $sess 'killed-sess')) -and $sw.Elapsed.TotalSeconds -lt 9) { Start-Sleep -Milliseconds 200 }
+Write-Host ("  (swept {0:N1}s after the process died)" -f $sw.Elapsed.TotalSeconds)
+Assert 'once its process dies, the block is swept within ~7s' (-not (Test-Path (Join-Path $sess 'killed-sess')) -and $sw.Elapsed.TotalSeconds -lt 7.5)
+Assert 'logged by its session name'                     ((Get-LogCount 'swept   Killed in a test (session ended without SessionEnd)') -eq 1)
+Assert 'a session with no session file is kept'         (Test-Path (Join-Path $sess 'unknown-sess'))
+Remove-Item (Join-Path $sess 'unknown-sess') -Force
+Start-Sleep -Seconds 1
+
+Write-Host ''
+Write-Host '=== away: a finished turn that glowed unseen glows again on return ==='
+# Lock and unlock, as the session notifications the overlay registers for.
+Add-Type -Namespace A -Name W -MemberDefinition @'
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern System.IntPtr FindWindowEx(System.IntPtr parent, System.IntPtr after, string cls, string title);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr h, out uint pid);
+  [DllImport("user32.dll")] public static extern bool PostMessage(System.IntPtr h, uint m, System.IntPtr w, System.IntPtr l);
+'@
+$owner = [IntPtr]::Zero; $h = [IntPtr]::Zero
+while (($h = [A.W]::FindWindowEx([IntPtr]::Zero, $h, 'ClaudeGlowWnd', 'claude-glow')) -ne [IntPtr]::Zero) {
+    $wpid = 0; [A.W]::GetWindowThreadProcessId($h, [ref] $wpid) | Out-Null
+    if ($wpid -eq $p.Id) { $owner = $h; break }
+}
+Assert 'found the overlay owner window' ($owner -ne [IntPtr]::Zero)
+function Send-Session([int] $change) { [A.W]::PostMessage($owner, 0x02B1, [IntPtr] $change, [IntPtr]::Zero) | Out-Null }
+$away = Join-Path $sess 'away.done'
+Send-Session 7                                             # WTS_SESSION_LOCK
+Start-Sleep -Milliseconds 500
+New-Item -ItemType File -Path $away -Force | Out-Null
+Start-Sleep -Seconds 3
+Assert 'while away it still glows'                      (Test-Lit)
+Start-Sleep -Seconds 3.5
+Assert 'and fades after its TTL'                        (Test-Dark)
+Assert 'but its marker is kept, not swept'              (Test-Path $away)
+Send-Session 8                                             # WTS_SESSION_UNLOCK
+Start-Sleep -Seconds 1
+Assert 'back: it glows again'                           (Test-Lit)
+Assert 'logged "back    re-showing 1 finished turn(s)"' ((Get-LogCount 'back    re-showing 1 finished turn(s)') -eq 1)
+Start-Sleep -Seconds 4
+Assert 'for one TTL, then dark'                         (Test-Dark)
+Assert 'and swept as normal'                            (-not (Test-Path $away))
+
+Write-Host ''
 Write-Host '=== sound: once per new wait, and several at once make one ==='
+# Do not disturb holds the sound and logs that instead; either is one decision.
+function Get-SoundCount { (Get-LogCount 'sound   blocked') + (Get-LogCount 'sound   skipped (do not disturb)') }
 Assert 'sound is off by default: no sound so far' ((Get-LogCount 'sound   ') -eq 0)
 [IO.File]::WriteAllText($ini, "pulse=false`r`nsoundBlocked=true`r`n")
 Start-Sleep -Seconds 1
 $snd = 'snd-a', 'snd-b', 'snd-c' | ForEach-Object { Join-Path $sess $_ }
 foreach ($f in $snd) { New-Item -ItemType File -Path $f -Force | Out-Null }
 Start-Sleep -Milliseconds 3500
-Assert 'three sessions crossing the grace together: exactly one sound' ((Get-LogCount 'sound   blocked') -eq 1)
+Assert 'three sessions crossing the grace together: exactly one sound' ((Get-SoundCount) -eq 1)
 Start-Sleep -Seconds 1
-Assert 'no repeat while they keep waiting'                            ((Get-LogCount 'sound   blocked') -eq 1)
+Assert 'no repeat while they keep waiting'                            ((Get-SoundCount) -eq 1)
 Remove-Item $snd[0] -Force                                 # dismissed...
 Start-Sleep -Milliseconds 600
 New-Item -ItemType File -Path $snd[0] -Force | Out-Null    # ...and waiting again
 Start-Sleep -Seconds 3
-Assert 'a dismissed session that waits again sounds again'            ((Get-LogCount 'sound   blocked') -eq 2)
+Assert 'a dismissed session that waits again sounds again'            ((Get-SoundCount) -eq 2)
 
 Write-Host ''
 Write-Host '=== pause: dark and silent until it ends ==='
