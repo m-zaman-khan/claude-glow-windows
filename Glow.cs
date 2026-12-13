@@ -575,6 +575,18 @@ static class Glow
         SetTimer(_owner, ID_FADE, 16, IntPtr.Zero);
     }
 
+    // The log is meant to be attached to bug reports, and Claude's session names
+    // are often written from your prompts. So the log names the project folder
+    // (or the key's first 8 characters) and never the session name; the name
+    // itself shows only in the window and the tray, which only you see.
+    static string LogName(WaitingSession s)
+    {
+        string p = (s.Project ?? "").TrimEnd('\\', '/');
+        int i = p.LastIndexOfAny(new char[] { '\\', '/' });
+        string n = i >= 0 ? p.Substring(i + 1) : p;
+        return n.Length > 0 ? n : (s.Key.Length > 8 ? s.Key.Substring(0, 8) : s.Key);
+    }
+
     static string Who(int source, List<WaitingSession> list)
     {
         if (source == FromPreview) return "(preview)";
@@ -584,7 +596,7 @@ static class Glow
         foreach (WaitingSession s in list) {
             if (!s.Visible) continue;
             if (any) sb.Append(", ");
-            sb.Append(s.Name).Append(" (").Append(KindName(s.Kind)).Append(')');
+            sb.Append(LogName(s)).Append(" (").Append(KindName(s.Kind)).Append(')');
             any = true;
         }
         return sb.ToString();
@@ -737,8 +749,7 @@ static class Glow
         _claudeAt = Environment.TickCount;
         _claudeStale = false;
         foreach (WaitingSession s in GlowState.SweepDead(list, _claude)) {
-            string name = _claude[s.Key].Name;
-            Log("swept   " + (name.Length > 0 ? name : s.Name) + " (session ended without SessionEnd)");
+            Log("swept   " + LogName(s) + " (session ended without SessionEnd)");
         }
         return true;
     }

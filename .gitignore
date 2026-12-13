@@ -3,3 +3,4 @@ Glow.exe
 *.pdb
 err.txt
 out.txt
+.claude/worktrees/

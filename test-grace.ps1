@@ -131,7 +131,7 @@ $victim = Start-Process ping.exe -ArgumentList '-n', '60', '127.0.0.1' -PassThru
 $vStart = (Get-Process -Id $victim.Id).StartTime.ToFileTimeUtc()
 [IO.File]::WriteAllText((Join-Path $claudeSs "$($victim.Id).json"),
     ('{"pid":' + $victim.Id + ',"sessionId":"killed-sess","procStart":"' + $vStart + '","pidDomain":"win32:x","name":"Killed in a test"}'))
-New-Item -ItemType File -Path (Join-Path $sess 'killed-sess') -Force | Out-Null
+[IO.File]::WriteAllText((Join-Path $sess 'killed-sess'), "C:\work\victim-project`r`n")
 New-Item -ItemType File -Path (Join-Path $sess 'unknown-sess') -Force | Out-Null
 Start-Sleep -Seconds 3
 Assert 'a live session''s block stays'                 (Test-Path (Join-Path $sess 'killed-sess'))
@@ -140,7 +140,10 @@ $sw = [Diagnostics.Stopwatch]::StartNew()
 while ((Test-Path (Join-Path $sess 'killed-sess')) -and $sw.Elapsed.TotalSeconds -lt 9) { Start-Sleep -Milliseconds 200 }
 Write-Host ("  (swept {0:N1}s after the process died)" -f $sw.Elapsed.TotalSeconds)
 Assert 'once its process dies, the block is swept within ~7s' (-not (Test-Path (Join-Path $sess 'killed-sess')) -and $sw.Elapsed.TotalSeconds -lt 7.5)
-Assert 'logged by its session name'                     ((Get-LogCount 'swept   Killed in a test (session ended without SessionEnd)') -eq 1)
+Assert 'logged by its project folder'                   ((Get-LogCount 'swept   victim-project (session ended without SessionEnd)') -eq 1)
+# Session names are often written from your prompts, and the log goes into bug
+# reports. The name may show in the window and tray, never in the log.
+Assert 'and the session name never reaches the log'     ((Get-LogCount 'Killed in a test') -eq 0)
 Assert 'a session with no session file is kept'         (Test-Path (Join-Path $sess 'unknown-sess'))
 Remove-Item (Join-Path $sess 'unknown-sess') -Force
 Start-Sleep -Seconds 1
