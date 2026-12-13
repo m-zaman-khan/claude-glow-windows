@@ -4,7 +4,9 @@
 //  so there is no build step for you and no binary for anyone to download. The
 //  same compiler already backs Add-Type, so it is present wherever the
 //  PowerShell version ran. GlowShared.cs (state files, settings, process
-//  control) and GlowSettings.cs (the --settings window) build into the same exe.
+//  control), GlowSettings.cs (the --settings window), GlowJump.cs (bringing a
+//  session's window forward) and GlowToast.cs (Windows toasts) build into the
+//  same exe.
 //
 //  Two decisions account for most of the memory:
 //
@@ -35,6 +37,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
+using System.Drawing.Text;
 using System.Globalization;
 using System.IO;
 using System.Management;
@@ -43,6 +46,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using Microsoft.Win32;
 
 // The version resource. Task Manager's Startup list and Start read the name and
 // publisher from here; without them the exe reads as junk and gets switched off.
@@ -77,8 +81,18 @@ static class Glow
         [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string szTip;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    struct MENUITEMINFO {
+        public uint cbSize, fMask, fType, fState, wID;
+        public IntPtr hSubMenu, hbmpChecked, hbmpUnchecked, dwItemData, dwTypeData;
+        public uint cch;
+        public IntPtr hbmpItem;
+    }
+
     delegate IntPtr WndProc(IntPtr h, uint msg, IntPtr w, IntPtr l);
     delegate bool MonitorEnumProc(IntPtr hMon, IntPtr hdc, ref RECT r, IntPtr data);
+    delegate int SetPreferredAppModeFn(int mode);
+    delegate void FlushMenuThemesFn();
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern ushort RegisterClassEx(ref WNDCLASSEX c);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr CreateWindowEx(int ex, string cls, string name, int style, int x, int y, int w, int h, IntPtr parent, IntPtr menu, IntPtr inst, IntPtr p);
@@ -104,6 +118,18 @@ static class Glow
     [DllImport("user32.dll")] static extern IntPtr CreatePopupMenu();
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool AppendMenu(IntPtr menu, uint flags, uint id, string item);
     [DllImport("user32.dll")] static extern bool DestroyMenu(IntPtr menu);
+    [DllImport("user32.dll")] static extern int GetMenuItemCount(IntPtr menu);
+    [DllImport("user32.dll")] static extern bool SetMenuItemInfo(IntPtr menu, uint item, bool byPosition, ref MENUITEMINFO mi);
+    [DllImport("user32.dll")] static extern int GetSystemMetrics(int i);
+    [DllImport("user32.dll")] static extern int GetSystemMetricsForDpi(int i, uint dpi);
+    [DllImport("user32.dll")] static extern uint GetDpiForSystem();
+    [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr h);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string cls, string title);
+    [DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(int pid);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr LoadLibrary(string name);
+    [DllImport("kernel32.dll")] static extern IntPtr GetProcAddress(IntPtr module, IntPtr ordinal);
+    [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+    [DllImport("kernel32.dll")] static extern bool SetProcessWorkingSetSize(IntPtr h, IntPtr min, IntPtr max);
     [DllImport("user32.dll")] static extern bool TrackPopupMenu(IntPtr menu, uint flags, int x, int y, int reserved, IntPtr hwnd, IntPtr rect);
     [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT p);
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
@@ -133,7 +159,8 @@ static class Glow
                WM_DISPLAYCHANGE = 0x007E, WM_RBUTTONUP = 0x0205, WM_LBUTTONUP = 0x0202,
                WM_TRAY = 0x8000, WM_NULL = 0x0000, WM_WTSSESSION_CHANGE = 0x02B1;
     const int WTS_SESSION_LOCK = 7, WTS_SESSION_UNLOCK = 8;
-    const uint MF_STRING = 0, MF_SEPARATOR = 0x800;
+    const uint MF_STRING = 0, MF_GRAYED = 0x1, MF_SEPARATOR = 0x800, MIIM_BITMAP = 0x80;
+    const int SM_CXSMICON = 49;
     const uint TPM_RIGHTBUTTON = 0x0002;
     const uint NIM_ADD = 0, NIM_MODIFY = 1, NIM_DELETE = 2;
     const uint NIF_MESSAGE = 0x01, NIF_ICON = 0x02, NIF_TIP = 0x04;
@@ -169,6 +196,10 @@ static class Glow
     static int _pulseStart;
     static List<string> _heard;                    // visible waits already announced; null until the first tick
     static int _soundAt = Environment.TickCount - 60000;
+    // Toasts this overlay has shown and may still have to take back, by wait
+    // (the session key, plus ".done" for an answer).
+    static readonly Dictionary<string, ShownToast> _toasts = new Dictionary<string, ShownToast>();
+    static bool _toastFailing, _toastWork;
     static int _tipCount = -1;
     static readonly List<string> _menuKeys = new List<string>();
     static readonly List<string> _menuLogNames = new List<string>();   // project folders, for the log
@@ -253,6 +284,8 @@ static class Glow
         }
     }
 
+    sealed class ShownToast { public WaitKind Kind; public string Key, Folder; public DateTime At; }
+
     // -------------------------------------------------------------- main
     [STAThread]
     static int Main(string[] argv)
@@ -262,6 +295,11 @@ static class Glow
         if (GlowArgs.Has(argv, "settings")) return RunSettings(_sd);
         if (GlowArgs.Has(argv, "ensure")) return Ensure(_sd);
         if (GlowArgs.Has(argv, "jump")) return GlowJump.Run(GlowArgs.Value(argv, "jump"));
+        if (GlowArgs.Has(argv, "uri")) return OpenUri(GlowArgs.Value(argv, "uri"));
+        // Tests only: toasts go to a throwaway app id, never the real
+        // ClaudeCode.Glow entry in the notification centre.
+        string toastAppId = GlowArgs.Value(argv, "toastappid");
+        if (!string.IsNullOrEmpty(toastAppId)) GlowToast.AppId = toastAppId;
 
         // A hook's revival must not undo a deliberate stop. Every other start -
         // login, the Start menu, the installer - is you asking for it, and does.
@@ -313,6 +351,7 @@ static class Glow
         bool wts = WTSRegisterSessionNotification(_owner, 0);   // NOTIFY_FOR_THIS_SESSION
 
         SyncStrips(true);
+        AllowDarkMenus();
         AddTrayIcon();
         SetTimer(_owner, ID_POLL, (uint)_cfg.PollMs, IntPtr.Zero);
 
@@ -333,6 +372,34 @@ static class Glow
     // overlay mode must not load System.Windows.Forms at all.
     [MethodImpl(MethodImplOptions.NoInlining)]
     static int RunSettings(string sd) { return GlowSettings.Run(sd); }
+
+    // A clicked toast: Windows runs Glow.exe --uri "claude-glow:...". It goes to
+    // that session's window; when it can't - the session has ended, or it is the
+    // sample toast's claude-glow:settings - it opens the settings window instead.
+    static int OpenUri(string uri)
+    {
+        string key, reason;
+        if (GlowToast.ParseUri(uri, out key) == "jump") {
+            if (GlowJump.Jump(key, out reason)) { Log("toast   click: jumped (" + reason + ")"); return 0; }
+            Log("toast   click: " + reason + "; opening the window instead");
+        }
+        // Windows let this process take the foreground for the click; pass that
+        // on, or the window opens behind whatever you were doing.
+        AllowSetForegroundWindow(-1);   // ASFW_ANY
+        OpenSettings();
+        return 0;
+    }
+
+    static void OpenSettings()
+    {
+        try {
+            string args = "--settings";
+            if (!GlowPaths.IsDefault(_sd)) args += " -StateDir \"" + _sd + "\"";
+            ProcessStartInfo psi = new ProcessStartInfo(Assembly.GetExecutingAssembly().Location, args);
+            psi.UseShellExecute = true;          // inherits none of our handles
+            Process.Start(psi);
+        } catch (Exception ex) { LogError("settings: " + ex.Message); }
+    }
 
     // The hooks' self-heal: glow.cmd runs this on every on/done event. It must be
     // cheap when the overlay is up, and it must not resurrect a deliberate stop.
@@ -402,11 +469,15 @@ static class Glow
 
     static string Describe(GlowConfig c)
     {
+        // Each channel as blocked/answer ready.
         return string.Format(CultureInfo.InvariantCulture,
-            "blocked {0}  done {1}  intensity {2}  thickness {3}  pulse {4}  sound {5}/{6}  poll {7}ms",
-            GlowConfig.Hex(c.BlockedColor), GlowConfig.Hex(c.DoneColor), c.Intensity, c.Thickness,
-            c.Pulse ? "on" : "off", c.SoundBlocked ? "on" : "off", c.SoundDone ? "on" : "off", c.PollMs);
+            "blocked {0}  done {1}  intensity {2}  thickness {3}  pulse {4}  glow {5}  sound {6}  toast {7}  poll {8}ms",
+            GlowConfig.Hex(c.BlockedColor), GlowConfig.Hex(c.DoneColor), c.Intensity, c.Thickness, OnOff(c.Pulse),
+            OnOff(c.GlowBlocked) + "/" + OnOff(c.GlowDone), OnOff(c.SoundBlocked) + "/" + OnOff(c.SoundDone),
+            OnOff(c.ToastBlocked) + "/" + OnOff(c.ToastDone), c.PollMs);
     }
+
+    static string OnOff(bool b) { return b ? "on" : "off"; }
 
     static void ReloadIfChanged()
     {
@@ -416,9 +487,8 @@ static class Glow
         Log("config  " + Describe(_cfg));
         if (_cfg.PollMs != poll) SetTimer(_owner, ID_POLL, (uint)_cfg.PollMs, IntPtr.Zero);
         // Straight away, not on the every-13th-tick path: you are watching the
-        // edges while you drag the slider.
+        // edges while you drag the slider. The tray follows on the next tick.
         SyncStrips(true);
-        SetTrayIcon();
     }
 
     // ------------------------------------------------------------ windows
@@ -537,9 +607,18 @@ static class Glow
 
     const int FromSessions = 0, FromFlag = 1, FromPreview = 2;
 
+    // Whether this kind of wait lights the edges, or makes any sound or toast.
+    static bool GlowOn(WaitKind k) { return k == WaitKind.Done ? _cfg.GlowDone : _cfg.GlowBlocked; }
+    static bool Announced(WaitKind k)
+    {
+        return k == WaitKind.Done ? _cfg.GlowDone || _cfg.SoundDone || _cfg.ToastDone
+                                  : _cfg.GlowBlocked || _cfg.SoundBlocked || _cfg.ToastBlocked;
+    }
+
     // The preview (the settings window, while you adjust) beats everything, even
     // a pause: you need to see what you are choosing. Then a pause, then the
-    // manual flag, then the sessions themselves, where blocked beats answer ready.
+    // manual flag, then the sessions themselves - only the kinds whose glow is
+    // on - where blocked beats answer ready.
     static WaitKind Wanted(List<WaitingSession> list, bool paused, DateTime now, out int source)
     {
         source = FromPreview;
@@ -549,7 +628,7 @@ static class Glow
         if (paused) return WaitKind.None;
         k = GlowState.ReadFlag(_sd);
         if (k != WaitKind.None) { source = FromFlag; return k; }
-        foreach (WaitingSession s in list) if (s.Visible && s.Kind > k) k = s.Kind;
+        foreach (WaitingSession s in list) if (s.Visible && GlowOn(s.Kind) && s.Kind > k) k = s.Kind;
         return k;
     }
 
@@ -596,7 +675,7 @@ static class Glow
         StringBuilder sb = new StringBuilder("waiting: ");
         bool any = false;
         foreach (WaitingSession s in list) {
-            if (!s.Visible) continue;
+            if (!s.Visible || !GlowOn(s.Kind)) continue;
             if (any) sb.Append(", ");
             sb.Append(LogName(s)).Append(" (").Append(KindName(s.Kind)).Append(')');
             any = true;
@@ -688,27 +767,45 @@ static class Glow
         return paused;
     }
 
-    // ------------------------------------------------------------- sound
-    // Once per wait, when it crosses the grace. Several crossing together make
-    // one sound. A session that stops waiting and starts again is a new wait.
-    // Nothing for the flag or the preview, and nothing while paused.
-    static void Sound(List<WaitingSession> list, bool paused)
+    // ------------------------------------------------------------ alerts
+    // Sound and toasts: once per wait, when it crosses the grace, whether or not
+    // that kind glows. A session that stops waiting and starts again is a new
+    // wait. Nothing for the flag or the preview, and nothing while paused.
+    static string WaitId(WaitingSession s) { return s.Kind == WaitKind.Done ? s.Key + ".done" : s.Key; }
+
+    static void Alerts(List<WaitingSession> list, bool paused, DateTime now)
     {
         List<string> visible = new List<string>();
-        WaitKind fresh = WaitKind.None;
+        List<WaitingSession> fresh = new List<WaitingSession>();
         foreach (WaitingSession s in list) {
             if (!s.Visible) continue;
-            string id = s.Kind == WaitKind.Done ? s.Key + ".done" : s.Key;
-            visible.Add(id);
-            if (_heard == null || _heard.Contains(id)) continue;
-            bool on = s.Kind == WaitKind.Done ? _cfg.SoundDone : _cfg.SoundBlocked;
-            if (on && s.Kind > fresh) fresh = s.Kind;
+            visible.Add(WaitId(s));
+            if (_heard != null && !_heard.Contains(WaitId(s))) fresh.Add(s);
         }
         // The first tick only learns what was already waiting: restarting the
         // overlay must not announce old news.
         bool first = _heard == null;
         _heard = visible;
-        if (first || paused || fresh == WaitKind.None) return;
+        // Taking a toast back is tidying, not an alert, so a pause doesn't hold it.
+        ClearToasts(list, fresh, now);
+        if (first) {
+            // A block that was waiting before this start may carry the last
+            // run's toast. Track it, so it still goes once the block does.
+            if (_cfg.ToastBlocked) foreach (WaitingSession s in list) if (s.Visible && s.Kind == WaitKind.Blocked) Track(s, LogName(s), now);
+            return;
+        }
+        if (paused || fresh.Count == 0) return;
+        Sound(fresh);
+        foreach (WaitingSession s in fresh) Toast(s, now);
+    }
+
+    // Several waits crossing the grace together make one sound.
+    static void Sound(List<WaitingSession> fresh)
+    {
+        WaitKind loud = WaitKind.None;
+        foreach (WaitingSession s in fresh)
+            if ((s.Kind == WaitKind.Done ? _cfg.SoundDone : _cfg.SoundBlocked) && s.Kind > loud) loud = s.Kind;
+        if (loud == WaitKind.None) return;
         int t = Environment.TickCount;
         if (unchecked(t - _soundAt) < 2000) return;
         _soundAt = t;
@@ -716,7 +813,75 @@ static class Glow
         // shows, the sound holds.
         if (GlowState.DoNotDisturb()) { Log("sound   skipped (do not disturb)"); return; }
         PlaySound("Notification.Default", IntPtr.Zero, SND_ALIAS | SND_ASYNC);
-        Log("sound   " + KindName(fresh));
+        Log("sound   " + KindName(loud));
+    }
+
+    // One toast per wait, by project folder - never the session name, since
+    // toasts can show on the lock screen. Windows itself holds them back for Do
+    // Not Disturb and keeps them in the notification centre, so no check here.
+    static void Toast(WaitingSession s, DateTime now)
+    {
+        if (!(s.Kind == WaitKind.Done ? _cfg.ToastDone : _cfg.ToastBlocked)) return;
+        // An answer re-shown because you were away: its toast is still waiting.
+        if (_toasts.ContainsKey(WaitId(s))) return;
+        string folder = LogName(s), err;
+        _toastWork = true;
+        if (!GlowToast.Show(s.Kind, folder, s.Key, Path.Combine(_sd, "glow.png"), out err)) {
+            // Once, not on every wait, until a toast gets through again.
+            if (!_toastFailing) Log("toast   unavailable: " + err);
+            _toastFailing = true;
+            return;
+        }
+        _toastFailing = false;
+        Track(s, folder, now);
+        Log("toast   " + KindName(s.Kind) + " " + folder);
+    }
+
+    // Showing or taking back a toast maps a dozen Windows DLLs: ~10 MB of
+    // working set, nearly all shared image pages, used for that moment only
+    // (private memory grows ~2 MB). Hand them back rather than carry them until
+    // the next toast; anything the overlay still uses faults straight back in.
+    static void TrimWorkingSet() { SetProcessWorkingSetSize(GetCurrentProcess(), (IntPtr)(-1), (IntPtr)(-1)); }
+
+    static void Track(WaitingSession s, string folder, DateTime now)
+    {
+        ShownToast t = new ShownToast();
+        t.Kind = s.Kind; t.Key = s.Key; t.Folder = folder; t.At = now;
+        _toasts[WaitId(s)] = t;
+    }
+
+    // A blocked toast goes as soon as its block does: answered, dismissed or
+    // swept dead. An answer's toast outlives its few-second marker - people who
+    // use toasts instead of the glow find it in the notification centre - and
+    // goes once that session waits again. Windows expires it after 12 h anyway.
+    static void ClearToasts(List<WaitingSession> list, List<WaitingSession> fresh, DateTime now)
+    {
+        if (_toasts.Count == 0) return;
+        List<string> gone = new List<string>();
+        foreach (KeyValuePair<string, ShownToast> e in _toasts) {
+            ShownToast t = e.Value;
+            if (t.Kind == WaitKind.Done && (now - t.At).TotalHours >= 12) { gone.Add(e.Key); continue; }
+            if (StillApplies(t, list, fresh)) continue;
+            GlowToast.Remove(t.Kind, t.Key);
+            _toastWork = true;
+            Log("toast   cleared " + t.Folder);
+            gone.Add(e.Key);
+        }
+        foreach (string id in gone) _toasts.Remove(id);
+    }
+
+    static bool StillApplies(ShownToast t, List<WaitingSession> list, List<WaitingSession> fresh)
+    {
+        if (t.Kind == WaitKind.Blocked) {
+            foreach (WaitingSession s in list) if (s.Kind == WaitKind.Blocked && s.Key == t.Key) return true;
+            return false;
+        }
+        // Waiting again: a new marker for that session, still inside its grace.
+        // A re-shown answer is dated past the grace, so it doesn't count. With
+        // no grace configured, a block crossing it is the only sign.
+        foreach (WaitingSession s in list) if (s.Key == t.Key && !s.Visible) return false;
+        foreach (WaitingSession s in fresh) if (s.Key == t.Key && s.Kind == WaitKind.Blocked) return false;
+        return true;
     }
 
     // ---------------------------------------------------------- presence
@@ -780,7 +945,9 @@ static class Glow
             List<WaitingSession> list = GlowState.ListSessions(_sd, _cfg, now, _claude);
             if (CheckSessions(list)) list = GlowState.ListSessions(_sd, _cfg, now, _claude);
             bool paused = CheckPause(now);
-            Sound(list, paused);
+            Alerts(list, paused, now);
+            if (_toastWork) { _toastWork = false; TrimWorkingSet(); }
+            UpdateTray(list, paused);
             UpdateTip(list.Count);
             int source;
             WaitKind want = Wanted(list, paused, now, out source);
@@ -800,6 +967,12 @@ static class Glow
     // ---------------------------------------------------------------- tray
     static NOTIFYICONDATA _nid;
     static bool _trayAdded;
+    // What the icon shows, so it is redrawn only when that changes. Emptied to
+    // force a redraw, e.g. after a display change that may have moved the DPI.
+    static string _trayState = "";
+    static FlushMenuThemesFn _flushMenuThemes;
+    // The ring is the brand, so it ignores the colours you pick for the glow.
+    static readonly Color Brand = Color.FromArgb(0xFF, 0x73, 0x00), Grey = Color.FromArgb(0x8E, 0x8E, 0x97);
 
     static void AddTrayIcon()
     {
@@ -809,34 +982,78 @@ static class Glow
         _nid.uID = 1;
         _nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
         _nid.uCallbackMessage = WM_TRAY;
-        _nid.hIcon = DrawDot(_cfg.BlockedColor);
+        _nid.hIcon = RingIcon(Brand, Color.Empty);
+        _trayState = "running";
         _tipCount = 0;
         _nid.szTip = Tip(0);
         _trayAdded = Shell_NotifyIcon(NIM_ADD, ref _nid);
     }
 
-    static IntPtr DrawDot(Color c)
+    // The most urgent kind waiting visibly, among the kinds you are told about
+    // at all - a kind with glow, sound and toast all off doesn't mark the tray.
+    static WaitKind Urgent(List<WaitingSession> list)
     {
-        using (Bitmap bmp = new Bitmap(16, 16))
-        using (Graphics g = Graphics.FromImage(bmp)) {
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.Clear(Color.Transparent);
-            using (SolidBrush b = new SolidBrush(c)) g.FillEllipse(b, 1, 1, 14, 14);
-            return bmp.GetHicon();
-        }
+        WaitKind k = WaitKind.None;
+        foreach (WaitingSession s in list) if (s.Visible && Announced(s.Kind) && s.Kind > k) k = s.Kind;
+        return k;
     }
 
-    // The dot is the blocked colour, so it follows the settings.
-    static void SetTrayIcon()
+    // Orange ring while running, a dot in the middle in the waiting kind's
+    // colour while someone waits, grey while paused.
+    static void UpdateTray(List<WaitingSession> list, bool paused)
     {
         if (!_trayAdded) return;
+        WaitKind k = paused ? WaitKind.None : Urgent(list);
+        string state = paused ? "paused" : k == WaitKind.None ? "running" : GlowConfig.Hex(ColorFor(k));
+        if (state == _trayState) return;
+        _trayState = state;
         IntPtr old = _nid.hIcon;
-        _nid.hIcon = DrawDot(_cfg.BlockedColor);
+        _nid.hIcon = RingIcon(paused ? Grey : Brand, k == WaitKind.None ? Color.Empty : ColorFor(k));
         Shell_NotifyIcon(NIM_MODIFY, ref _nid);
         DestroyIcon(old);
     }
 
-    static string Tip(int n) { return "Claude Code Glow · " + n.ToString(CultureInfo.InvariantCulture) + " waiting"; }
+    static IntPtr RingIcon(Color ring, Color dot)
+    {
+        using (Bitmap b = Ring(IconSize(), ring, dot)) return b.GetHicon();
+    }
+
+    // The app's mark, drawn for the size it is shown at rather than scaled: the
+    // ring a sixth of its width thick, as the window's, and the dot a third.
+    static Bitmap Ring(int px, Color ring, Color dot)
+    {
+        Bitmap b = new Bitmap(px, px, PixelFormat.Format32bppArgb);
+        using (Graphics g = Graphics.FromImage(b)) {
+            g.Clear(Color.Transparent);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            float w = Math.Max(1.5f, px / 6f), inset = 0.5f + w / 2;
+            using (Pen p = new Pen(ring, w)) g.DrawEllipse(p, inset, inset, px - 2 * inset, px - 2 * inset);
+            if (!dot.IsEmpty) {
+                float d = px / 3f, o = (px - d) / 2;
+                using (SolidBrush br = new SolidBrush(dot)) g.FillEllipse(br, o, o, d, d);
+            }
+        }
+        return b;
+    }
+
+    // The small-icon size at the taskbar's own DPI: the tray's icon, and the
+    // menu's icons, which open on the same monitor. The per-DPI calls are
+    // Windows 10 1607 and later.
+    static int IconSize()
+    {
+        try {
+            uint dpi = 0;
+            IntPtr tray = FindWindow("Shell_TrayWnd", null);
+            if (tray != IntPtr.Zero) dpi = GetDpiForWindow(tray);
+            if (dpi == 0) dpi = GetDpiForSystem();
+            int n = GetSystemMetricsForDpi(SM_CXSMICON, dpi);
+            if (n > 0) return n;
+        } catch { }
+        return Math.Max(16, GetSystemMetrics(SM_CXSMICON));
+    }
+
+    static string Tip(int n) { return "Claude Code Glow \u00B7 " + n.ToString(CultureInfo.InvariantCulture) + " waiting"; }
 
     static void UpdateTip(int n)
     {
@@ -850,6 +1067,7 @@ static class Glow
     {
         if (!_trayAdded) return;
         Shell_NotifyIcon(NIM_DELETE, ref _nid);
+        DestroyIcon(_nid.hIcon);
         _trayAdded = false;
     }
 
@@ -861,48 +1079,163 @@ static class Glow
         return string.Format(CultureInfo.InvariantCulture, "{0}h {1}m", s / 3600, s / 60 % 60);
     }
 
+    // ---------------------------------------------------------------- menu
+    // Native menus are light unless the app opts in to dark ones, through two
+    // uxtheme exports known only by ordinal: 135 SetPreferredAppMode, where
+    // AllowDark (1) follows the Windows app theme, and 136 FlushMenuThemes. They
+    // first appear in Windows 10 1809 (build 17763); before it the ordinals may
+    // be other functions, so nothing is called there and the menu stays light.
+    static void AllowDarkMenus()
+    {
+        try {
+            object build = Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion", "CurrentBuildNumber", "0");
+            int b;
+            if (!int.TryParse(build as string, NumberStyles.None, CultureInfo.InvariantCulture, out b) || b < 17763) return;
+            IntPtr ux = LoadLibrary("uxtheme.dll");
+            if (ux == IntPtr.Zero) return;
+            IntPtr mode = GetProcAddress(ux, (IntPtr)135), flush = GetProcAddress(ux, (IntPtr)136);
+            if (mode == IntPtr.Zero || flush == IntPtr.Zero) return;
+            ((SetPreferredAppModeFn)Marshal.GetDelegateForFunctionPointer(mode, typeof(SetPreferredAppModeFn)))(1);
+            _flushMenuThemes = (FlushMenuThemesFn)Marshal.GetDelegateForFunctionPointer(flush, typeof(FlushMenuThemesFn));
+        } catch { }
+    }
+
+    static bool AppsDark()
+    {
+        try {
+            object v = Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "AppsUseLightTheme", 1);
+            return v is int && (int)v == 0;
+        } catch { return false; }
+    }
+
     static void ShowMenu()
     {
         DateTime now = DateTime.UtcNow;
-        IntPtr menu = CreatePopupMenu();
-        AppendMenu(menu, MF_STRING, CMD_SETTINGS, "Settings…");
-        // One row per waiting session; clicking one dismisses just that one.
-        _menuKeys.Clear();
-        _menuLogNames.Clear();
-        foreach (WaitingSession s in GlowState.ListSessions(_sd, _cfg, now, _claude)) {
-            AppendMenu(menu, MF_STRING, CMD_ROW + (uint)_menuKeys.Count,
-                s.Name.Replace("&", "&&") + " · " + KindName(s.Kind) + " " + Ago(s.Age));
-            _menuKeys.Add(s.Key);
-            _menuLogNames.Add(LogName(s));
-        }
-        AppendMenu(menu, MF_STRING, CMD_DISMISS, "Dismiss all");
-        AppendMenu(menu, MF_STRING, CMD_TEST, "Show on screen");
-        AppendMenu(menu, MF_STRING, CMD_PAUSE, GlowState.PausedUntil(_sd, now) != null ? "Resume" : "Pause for 1 hour");
-        AppendMenu(menu, MF_STRING, CMD_LOG, "Open log");
-        AppendMenu(menu, MF_SEPARATOR, 0, null);
-        AppendMenu(menu, MF_STRING, CMD_EXIT, "Exit");
+        CultureInfo ic = CultureInfo.InvariantCulture;
+        List<WaitingSession> list = GlowState.ListSessions(_sd, _cfg, now, _claude);
+        DateTime? until = GlowState.PausedUntil(_sd, now);
+        WaitKind urgent = until != null ? WaitKind.None : Urgent(list);
+        int px = IconSize();
+        // Icons in the menu text's own tone: light on the dark menu, dark on the light one.
+        Color ink = AppsDark() ? Color.FromArgb(0xE4, 0xE4, 0xE7) : Color.FromArgb(0x3F, 0x3F, 0x46);
+        // A theme switch since the last menu is picked up here.
+        if (_flushMenuThemes != null) { try { _flushMenuThemes(); } catch { } }
 
-        POINT p;
-        GetCursorPos(out p);
-        // Without these two the menu will not dismiss when you click elsewhere -
-        // a documented Shell_NotifyIcon quirk.
-        SetForegroundWindow(_owner);
-        TrackPopupMenu(menu, TPM_RIGHTBUTTON, p.X, p.Y, 0, _owner, IntPtr.Zero);
-        PostMessage(_owner, WM_NULL, IntPtr.Zero, IntPtr.Zero);
-        DestroyMenu(menu);
+        List<IntPtr> bitmaps = new List<IntPtr>();
+        IntPtr menu = CreatePopupMenu();
+        Font icons = IconFont(px);
+        try {
+            string status = until != null ? "Paused until " + until.Value.ToLocalTime().ToString("HH:mm", ic) : "Running";
+            using (Bitmap ring = Ring(px, until != null ? Grey : Brand, urgent == WaitKind.None ? Color.Empty : ColorFor(urgent)))
+                Item(menu, 0, MF_GRAYED, "Claude Code Glow \u00B7 " + status + " \u00B7 " + list.Count.ToString(ic) + " waiting",
+                     ring.GetHbitmap(Color.FromArgb(0)), bitmaps);
+            AppendMenu(menu, MF_SEPARATOR, 0, null);
+            // One row per waiting session, the age right-aligned after the tab.
+            // Clicking one goes to that session's window.
+            _menuKeys.Clear();
+            _menuLogNames.Clear();
+            if (list.Count > 0) {
+                AppendMenu(menu, MF_GRAYED, 0, "Waiting now");
+                foreach (WaitingSession s in list) {
+                    Item(menu, CMD_ROW + (uint)_menuKeys.Count, MF_STRING, s.Name.Replace("&", "&&") + "\t" + Ago(s.Age),
+                         Dot(px, ColorFor(s.Kind)), bitmaps);
+                    _menuKeys.Add(s.Key);
+                    _menuLogNames.Add(LogName(s));
+                }
+                AppendMenu(menu, MF_SEPARATOR, 0, null);
+            }
+            Item(menu, CMD_SETTINGS, MF_STRING, "Settings", Glyph(icons, px, '\uE713', ink), bitmaps);
+            Item(menu, CMD_TEST, MF_STRING, "Show on screen", Glyph(icons, px, '\uE7F4', ink), bitmaps);
+            if (until != null) Item(menu, CMD_PAUSE, MF_STRING, "Resume", Glyph(icons, px, '\uE768', ink), bitmaps);
+            else Item(menu, CMD_PAUSE, MF_STRING, "Pause for 1 hour", Glyph(icons, px, '\uE769', ink), bitmaps);
+            Item(menu, CMD_DISMISS, MF_STRING, "Dismiss all", Glyph(icons, px, '\uE894', ink), bitmaps);
+            Item(menu, CMD_LOG, MF_STRING, "Open log", Glyph(icons, px, '\uE8A5', ink), bitmaps);
+            AppendMenu(menu, MF_SEPARATOR, 0, null);
+            Item(menu, CMD_EXIT, MF_STRING, "Exit", Glyph(icons, px, '\uE7E8', ink), bitmaps);
+
+            POINT p;
+            GetCursorPos(out p);
+            // Without these two the menu will not dismiss when you click elsewhere -
+            // a documented Shell_NotifyIcon quirk.
+            SetForegroundWindow(_owner);
+            TrackPopupMenu(menu, TPM_RIGHTBUTTON, p.X, p.Y, 0, _owner, IntPtr.Zero);
+            PostMessage(_owner, WM_NULL, IntPtr.Zero, IntPtr.Zero);
+        } finally {
+            DestroyMenu(menu);
+            // The menu never owns its items' bitmaps.
+            foreach (IntPtr b in bitmaps) DeleteObject(b);
+            if (icons != null) icons.Dispose();
+        }
+    }
+
+    // A menu item with a picture: a 32-bit premultiplied bitmap, which the
+    // themed menu draws with its alpha.
+    static void Item(IntPtr menu, uint id, uint flags, string text, IntPtr bmp, List<IntPtr> owned)
+    {
+        AppendMenu(menu, flags, id, text);
+        if (bmp == IntPtr.Zero) return;
+        owned.Add(bmp);
+        MENUITEMINFO mi = new MENUITEMINFO();
+        mi.cbSize = (uint)Marshal.SizeOf(typeof(MENUITEMINFO));
+        mi.fMask = MIIM_BITMAP;
+        mi.hbmpItem = bmp;
+        SetMenuItemInfo(menu, (uint)(GetMenuItemCount(menu) - 1), true, ref mi);
+    }
+
+    // Windows 11's icon font, else Windows 10's; null leaves the items bare.
+    // Its glyphs fill their em square edge to edge, so seven eighths of the slot
+    // gives them the margin the mockup's 14 px icons beside 14 px text have.
+    static Font IconFont(int px)
+    {
+        foreach (string name in new string[] { "Segoe Fluent Icons", "Segoe MDL2 Assets" }) {
+            try {
+                Font f = new Font(name, px * 7 / 8f, GraphicsUnit.Pixel);
+                if (f.Name == name) return f;   // GDI+ substitutes a missing font rather than failing
+                f.Dispose();
+            } catch (ArgumentException) { }
+        }
+        return null;
+    }
+
+    static IntPtr Glyph(Font font, int px, char glyph, Color ink)
+    {
+        if (font == null) return IntPtr.Zero;
+        using (Bitmap b = new Bitmap(px, px, PixelFormat.Format32bppArgb)) {
+            using (Graphics g = Graphics.FromImage(b))
+            using (SolidBrush br = new SolidBrush(ink)) {
+                g.Clear(Color.Transparent);
+                // Greyscale, not ClearType: there is no background to fringe against.
+                g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                // Typographic, at a point: the em square lands exactly there. Laid
+                // out in a rectangle instead, the glyph is dropped as not fitting.
+                float o = (px - font.Size) / 2;
+                g.DrawString(glyph.ToString(), font, br, o, o, StringFormat.GenericTypographic);
+            }
+            // A zero-alpha background yields a premultiplied ARGB DIB, as for the strips.
+            return b.GetHbitmap(Color.FromArgb(0));
+        }
+    }
+
+    static IntPtr Dot(int px, Color c)
+    {
+        using (Bitmap b = new Bitmap(px, px, PixelFormat.Format32bppArgb)) {
+            using (Graphics g = Graphics.FromImage(b))
+            using (SolidBrush br = new SolidBrush(c)) {
+                g.Clear(Color.Transparent);
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                float d = px / 2f, o = (px - d) / 2;
+                g.FillEllipse(br, o, o, d, d);
+            }
+            return b.GetHbitmap(Color.FromArgb(0));
+        }
     }
 
     static void OnCommand(uint id)
     {
         switch (id) {
             case CMD_SETTINGS:
-                try {
-                    string args = "--settings";
-                    if (!GlowPaths.IsDefault(_sd)) args += " -StateDir \"" + _sd + "\"";
-                    ProcessStartInfo psi = new ProcessStartInfo(Assembly.GetExecutingAssembly().Location, args);
-                    psi.UseShellExecute = true;          // inherits none of our handles
-                    Process.Start(psi);
-                } catch (Exception ex) { LogError("settings: " + ex.Message); }
+                OpenSettings();
                 break;
             case CMD_DISMISS:
                 Log("tray    dismissed by hand");
@@ -969,6 +1302,7 @@ static class Glow
                 return IntPtr.Zero;
             case WM_DISPLAYCHANGE:
                 _screenSig = "";                 // rebuild on the next sync tick, once the layout settles
+                _trayState = "";                 // and redraw the tray ring, in case the DPI moved
                 return IntPtr.Zero;
             case WM_DESTROY:
                 // Only the owner window ending means the app is ending. Every

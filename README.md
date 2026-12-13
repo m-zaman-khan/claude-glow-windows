@@ -6,12 +6,14 @@ The edges of every monitor glow when Claude Code needs you: **orange** while it
 is blocked on your input — a permission prompt, an `AskUserQuestion`, or an MCP
 elicitation dialog — and **blue** for a few seconds when a turn finishes and an
 answer is ready. A blocked glow stays until you deal with it, by acting in that
-session or by dismissing it. No toasts, no taskbar flashing, no context switch —
-just a peripheral-vision signal so you can work in another window and know the
-instant Claude needs you.
+session or by dismissing it. No taskbar flashing, no context switch — just a
+peripheral-vision signal so you can work in another window and know the instant
+Claude needs you. If you want more, or instead, each kind of wait can also play a
+sound or show a Windows toast; both are off until you turn them on.
 
 Type "glow" in Start to open **Claude Code Glow**: whether it is running, which
-sessions are waiting, and the colours, pulse and sound.
+sessions are waiting, the colours and pulse, and how each kind of wait reaches
+you.
 
 A Windows port of [noahkirsch/Claude-Code-Glow](https://github.com/noahkirsch/Claude-Code-Glow),
 which does the same thing on macOS via Hammerspoon.
@@ -76,6 +78,12 @@ that runs only while the window is open; closing the window ends it.
 `test-overlay.ps1` checks that the running overlay never loads
 `System.Windows.Forms.dll`. The background overlay stays at about 30 MB.
 
+[Toasts](#toasts) use Windows' own notification runtime, which the overlay loads
+only when a toast is first shown, never while toasts are off. Showing or taking
+back a toast maps about 10 MB of Windows DLLs, nearly all of it shared pages used
+for that moment, so the overlay hands them back straight afterwards; what it
+keeps is about 2–3 MB of private memory.
+
 ## Install
 
 ```powershell
@@ -93,8 +101,9 @@ That downloads the sources to `%LOCALAPPDATA%\claude-glow\app`, compiles
 rights, no execution-policy change (piped script blocks aren't subject to it),
 and nothing prebuilt is downloaded — the only binary on your machine is the one
 compiled from the C# you can read in this repo: `Glow.cs` (the overlay),
-`GlowSettings.cs` (the settings window) and `GlowShared.cs` (what the two
-share). Even its icon is drawn at build time.
+`GlowSettings.cs` (the settings window), `GlowShared.cs` (what the two
+share), `GlowJump.cs` (going to a session) and `GlowToast.cs` (toasts). Even
+its icon is drawn at build time.
 
 Prefer a clone? That works unchanged:
 
@@ -126,7 +135,11 @@ The installer:
 4. Adds a shortcut to your Startup folder so the overlay returns after a reboot,
    and marks it enabled — if Task Manager's Startup apps had switched it off,
    this switches it back on
-5. Starts the overlay, clearing any earlier [deliberate stop](#staying-alive)
+5. Registers the app with Windows for [toasts](#toasts): an app id with the ring
+   as its icon (`glow.png`), and the `claude-glow:` link a clicked toast opens.
+   Both are per-user keys under `HKCU\Software\Classes`; toasts stay off until
+   you turn them on
+6. Starts the overlay, clearing any earlier [deliberate stop](#staying-alive)
 
 It is safe to re-run; existing entries are replaced rather than duplicated,
 hooks belonging to anything else are left alone, and your `settings.ini` is
@@ -171,8 +184,9 @@ controls:
 - **Colours** — one swatch for blocked, one for answer ready, each opening the
   Windows colour dialog. A colour applies when you press OK.
 - **Intensity** and **Thickness**
-- **Slow pulse while blocked** — see [Sound and pulse](#sound-and-pulse)
-- **Sound** — "When Claude is blocked" and "When an answer is ready"
+- **Slow pulse while blocked** — see [The pulse](#the-pulse)
+- **Alerts** — for each kind of wait, Claude is blocked and Answer is ready, three
+  chips: **Glow**, **Sound** and **Toast**. See [Alerts](#alerts)
 - **Pause for 1 hour** / **Resume**
 - **Start with Windows** — on when the Startup shortcut exists and is not
   switched off in Task Manager. Turning it on creates the shortcut and switches
@@ -201,25 +215,47 @@ when the window loses focus.
 
 ## Tray icon
 
-The overlay also puts a dot in the notification area, drawn in your blocked
-colour. Hovering shows how many sessions are waiting
-("Claude Code Glow · 2 waiting"), and left-clicking dismisses all of them.
-Right-click it for:
+The overlay also puts the app's orange ring in the notification area, drawn for
+your screen's scaling rather than scaled up from a small bitmap. The ring shows
+the state:
 
-- **Settings…** — open the settings window
-- **One row per waiting session**, e.g. `alpha · blocked 3m 12s` — click a row
-  to go to that session's window. Dismiss one at a time from the settings window
-- **Dismiss all** — clear every waiting session at once, the same as a left-click
+| Ring | Means |
+| --- | --- |
+| Orange ring | Running, nothing waiting |
+| Orange ring with a filled centre | Someone is waiting. The centre is the colour of the most urgent kind waiting: your blocked colour, else your answer-ready colour |
+| Grey ring | Paused |
+| No icon | The overlay isn't running |
+
+The ring itself stays brand orange whatever glow colours you choose. The centre
+counts sessions past the grace whose kind reaches you some way — glow, sound or
+toast — so a kind with all three off doesn't mark the tray, and while paused it
+stays a plain grey ring. Hovering shows how many sessions are waiting
+("Claude Code Glow · 2 waiting"), and left-clicking dismisses all of them.
+
+Right-click it for Windows' own menu, dark when your Windows apps use dark mode,
+with an icon on each item:
+
+- **Claude Code Glow · Running · 2 waiting** — a status line, or *Paused until
+  HH:MM*. Windows draws it greyed, as it does every item you can't click
+- **Waiting now** — one row per waiting session: a dot in its kind's colour, its
+  name, and how long it has waited, e.g. `3m 12s`. Click a row to go to that
+  session's window. Dismiss one at a time from the settings window
+- **Settings** — open the settings window
 - **Show on screen** — light the edges in the blocked colour for about 3 s, to
   check the overlay without waiting on Claude. Like the window's, it shows even
   while paused
-- **Pause for 1 hour / Resume** — nothing glows or sounds for an hour, for demos
+- **Pause for 1 hour / Resume** — no glow, sound or toast for an hour, for demos
   and screen shares. The window shows the same pause, and it survives an overlay
   restart. For longer, stop it.
+- **Dismiss all** — clear every waiting session at once, the same as a left-click
 - **Open log** — the log described under [Troubleshooting](#troubleshooting)
 - **Exit** — stop the overlay on purpose. The hooks will not bring it back; it
   returns when you press Start in the settings window, re-run the installer, or
   log in again with Start with Windows on. `uninstall.ps1` removes it for good.
+
+The dark menu uses two undocumented `uxtheme.dll` exports, by ordinal, that
+Windows' own apps use (`SetPreferredAppMode`, `FlushMenuThemes`). They exist from
+Windows 10 1809; on anything older the menu is simply light.
 
 ## Uninstall
 
@@ -234,8 +270,9 @@ powershell -ExecutionPolicy Bypass -File uninstall.ps1
 ```
 
 Stops the overlay and any open settings window, removes the Start menu entry and
-the Startup shortcut, strips the hook entries, and deletes the state directory,
-`settings.ini` included. A backup of `settings.json` is written first.
+the Startup shortcut, removes the toast app id and the `claude-glow:` link, strips
+the hook entries, and deletes the state directory, `settings.ini` included. A
+backup of `settings.json` is written first.
 
 ## How it works
 
@@ -253,6 +290,7 @@ screen, and the settings window reads and writes the rest.
 | `preview` | the settings window | Light the edges while you adjust. Ignored once older than 3 s, so a crashed window cannot leave the screen lit. |
 | `glow` | you | Manual test flag. Empty means blocked, `done` means answer ready. Stays until Dismiss all. |
 | `heartbeat` | every hook action | Empty. Its timestamp is when a hook last ran, for the window's health line. |
+| `glow.png` | the installer | The ring at 64 px: the toasts' logo and the toast app id's icon |
 | `pid`, `claude-glow.log` | the overlay | |
 
 **The hooks** run a small generated launcher with `on`, `done`, `off` or `end`,
@@ -314,9 +352,12 @@ windows the order is by who was raised last — without this the taskbar sits ov
 the bottom band and swallows it completely, while the other three edges look
 fine.
 
-`install.ps1` compiles the three sources with the `csc.exe` that ships with the
+`install.ps1` compiles the five sources with the `csc.exe` that ships with the
 .NET Framework, so there is no build step for you and no binary for anyone to
-download — which also means no SmartScreen prompt and nothing to code-sign. That
+download — which also means no SmartScreen prompt and nothing to code-sign.
+Toasts compile against the Windows metadata already in
+`%WINDIR%\System32\WinMetadata` and the .NET Framework's own
+`System.Runtime.WindowsRuntime.dll`, so they add nothing to download either. That
 compiler is in-box on Windows 10 and 11, and PowerShell's own `Add-Type` uses it,
 so a missing one means .NET Framework 4.x is disabled or damaged; install stops
 with that diagnosis rather than limping on.
@@ -377,7 +418,9 @@ There are two kinds of waiting, and they are not the same thing:
 That distinction is what stops an idle tab holding the screen hostage. A session
 you finished with twenty minutes ago is not asking for anything, so it stops
 glowing; a permission prompt genuinely is, so it does not. When both kinds are
-waiting, blocked wins and the edges are orange. Both colours can be changed.
+waiting, blocked wins and the edges are orange. Both colours can be changed, and
+either kind's glow can be switched off (see [Alerts](#alerts)); blocked then wins
+only among the kinds still glowing.
 
 | Event | Glow | Why |
 | --- | --- | --- |
@@ -461,8 +504,8 @@ mostly blocked sessions.
 
 ### Going to a session
 
-Click a waiting session - in the settings window or the tray - and its window
-comes to the front. Claude Code keeps a small file for each running session
+Click a waiting session - in the settings window, the tray or a
+[toast](#toasts) - and its window comes to the front. Claude Code keeps a small file for each running session
 that links the session id the markers use to its process; from the process:
 
 | Where the session runs | What comes forward |
@@ -477,22 +520,88 @@ can't see (WSL, another machine) - the row says "couldn't find its window" for
 a few seconds. `Glow.exe --jump <session-id>` does the same from a script and
 exits 0 if it jumped, 1 if it couldn't.
 
-### Sound and pulse
+### Alerts
 
-**Sound is off by default**, because the point of the glow is to be silent and
-ambient. The two toggles in the window turn it on for blocked, answer ready, or
-both. It plays the Windows notification sound, so it follows your sound scheme
-and volume; no sound files are shipped. It plays once when a session starts
-visibly waiting (after the grace), never on repeat, and several sessions arriving
-within about 2 s play one sound. It is silent while paused or stopped, and for
-Show on screen and previews. Turning a toggle on plays it once, so you know what
-you chose.
+The window's **Alerts** section decides how each kind of wait reaches you. Each
+kind, *Claude is blocked* and *Answer is ready*, has three independent chips:
+
+| Chip | Default | What it does |
+| --- | --- | --- |
+| **Glow** | on | Lights the screen edges in that kind's colour |
+| **Sound** | off | Plays the Windows notification sound |
+| **Toast** | off | Shows a Windows toast |
+
+Any mix works: glow only (the default, and what every earlier version did), a
+toast instead of a glow, glow for blocked but only a toast for answers, or all
+three. Sound and toast fire once per wait, when the session has waited out the
+grace, and don't depend on whether that kind glows. When a kind's three chips are
+all off, its hint line turns into a warning saying so ("Answers will arrive
+silently…"), so a kind never goes quiet without the window telling you.
+
+**Pause** silences all three, for both kinds. Show on screen and the window's
+previews still light the edges, and so does the manual `glow` flag, whatever the
+Glow chips say. With every channel off the overlay keeps running, for the tray,
+going to a session, self-heal and the window's health line.
+
+#### Sound
+
+It plays the Windows notification sound, so it follows your sound scheme and
+volume; no sound files are shipped. It plays once when a session starts visibly
+waiting (after the grace), never on repeat, and several sessions arriving within
+about 2 s play one sound. It is silent while paused or stopped, and for Show on
+screen and previews. Turning a Sound chip on plays it once, so you know what you
+chose.
 
 It also holds off whenever Windows says it is not taking notifications
 (`SHQueryUserNotificationState` anything but "accepts notifications"): a
 presentation, a full-screen app, quiet hours, a locked screen. The glow still
 shows, and the log says `sound   skipped (do not disturb)`. How Windows 11's Do
 Not Disturb maps onto that state is best effort, not verified on every build.
+
+#### Toasts
+
+Real Windows toasts, drawn by Windows itself: they follow Do Not Disturb, land in
+the notification centre, and on Windows 11 with Transparency effects on, Windows
+frosts them. Nothing here styles them.
+
+| | Claude is blocked | Answer is ready |
+| --- | --- | --- |
+| Title | Claude is blocked | Answer ready |
+| Text | *folder* is waiting on you. | *folder* finished its turn. |
+
+*folder* is the project folder, never Claude's name for the session: toasts can
+show on the lock screen, and session names are often written from your prompts.
+It is the same rule the log follows. Toasts are silent — sound comes only from the
+Sound chip, so an alert never plays twice.
+
+Clicking a toast, or its **Go to session** button, brings that session's window
+forward, exactly like clicking a row in the waiting list. The click arrives as a
+`claude-glow:jump?session=…` link that Windows hands to `Glow.exe --uri`, so it
+works even after the overlay has restarted. If the session can't be found any
+more, the settings window opens instead. **Dismiss** just closes the toast.
+Turning a Toast chip on shows a sample toast, "Toasts are on", which proves
+notifications reach you and brings up any Windows prompt straight away; clicking
+it opens the window.
+
+There is one toast per wait, and toasts don't go stale:
+
+- A **blocked** toast is taken back the moment the block clears — answered,
+  dismissed, or swept because its session died — and the log says
+  `toast   cleared <folder>`.
+- An **answer-ready** toast outlives its few-second glow, because the
+  notification centre is where people who use toasts instead of the glow find
+  it. It is replaced by that session's next toast, taken back once that session
+  starts waiting again (you acted in between), and otherwise expires after 12 h.
+
+**Toasts not showing?** If Windows has notifications off for the app, the overlay
+logs `toast   unavailable: <reason>` once, and the window's Alerts section says
+"Windows notifications are off for Claude Code Glow", with a link to the setting.
+To turn them back on: **Settings › System › Notifications**, make sure
+Notifications is on, then find **Claude Code Glow** in the list of senders and
+switch it on (`ms-settings:notifications` opens that page). Do Not Disturb holds
+the banners back but still collects the toasts in the notification centre.
+
+### The pulse
 
 **The pulse is on by default, for blocked only.** The glow eases between about
 half and full intensity on a 4 s cycle (`pulseMs`), so "needs you" shows as
@@ -525,8 +634,12 @@ means the default; lines starting with `#` or `;` are comments.
 | `intensity` | `0.55` | Peak opacity of the band, 0.0–1.0 |
 | `thickness` | `42` | Band width in device-independent pixels (scales with monitor DPI) |
 | `pulse` | `true` | Slow pulse while blocked |
+| `glowBlocked` | `true` | Glow while a session is blocked |
+| `glowDone` | `true` | Glow when an answer is ready |
 | `soundBlocked` | `false` | Sound when a session becomes blocked |
 | `soundDone` | `false` | Sound when an answer is ready |
+| `toastBlocked` | `false` | Toast when a session becomes blocked |
+| `toastDone` | `false` | Toast when an answer is ready |
 | `graceMs` | `3000` | How long a session must wait before it is worth glowing |
 | `doneTtlMs` | `5000` | How long an answer-ready glow lasts before fading by itself |
 | `fadeMs` | `180` | Fade duration on and off |
@@ -548,8 +661,10 @@ arguments.
 | `--settings` | Open the settings window instead of the overlay. The Start menu entry runs this. |
 | `--ensure` | Start the overlay if it is not running and was not stopped on purpose, then exit. The hooks run this. |
 | `--jump <session-id>` | Bring that Claude Code session's window to the front, then exit: 0 if it jumped, 1 if it couldn't. |
+| `--uri <claude-glow:...>` | What a clicked toast runs. `claude-glow:jump?session=<id>` goes to that session, or opens the settings window if it can't be found; `claude-glow:settings` opens the window. Always exits 0. |
 | `-StateDir <dir>` | Use another state directory, with its own settings, sessions, log and instance. The tests use this so they never touch a real install. |
 | `-AwayTestMs <ms>` | Tests only: how long without input counts as away, instead of 2 minutes. |
+| `-ToastAppId <id>` | Tests only: show toasts under this app id instead of `ClaudeCode.Glow`, so a test never touches your real notification centre entry. |
 
 Keys and flags are case-insensitive, and take `-`, `--` or `/`.
 
@@ -558,8 +673,8 @@ Keys and flags are case-insensitive, and take `-`, `--` or `/`.
 ```powershell
 powershell -ExecutionPolicy Bypass -File test-shared.ps1    # settings, markers, pause, instance identity
 powershell -ExecutionPolicy Bypass -File test-hooks.ps1     # settings.json merge/unmerge, launchers, self-heal
-powershell -ExecutionPolicy Bypass -File test-overlay.ps1   # window geometry, real pixels
-powershell -ExecutionPolicy Bypass -File test-grace.ps1     # when the glow is allowed to appear
+powershell -ExecutionPolicy Bypass -File test-overlay.ps1   # window geometry, real pixels, per-kind glow, tray menu, --uri
+powershell -ExecutionPolicy Bypass -File test-grace.ps1     # when the glow, sound and toasts are allowed to appear
 powershell -ExecutionPolicy Bypass -File test-settings.ps1  # the settings window
 powershell -ExecutionPolicy Bypass -File test-e2e.ps1       # against a real `claude -p` session
 ```
@@ -599,14 +714,35 @@ bounds, reports the surface saving against a full-screen overlay, then reads
 pixels back off the desktop to confirm the glow is genuinely on screen and leaves
 no residue when cleared. That last check matters: `UpdateLayeredWindow` fails
 *silently* if the bitmap isn't premultiplied — the window exists, the geometry is
-right, and nothing is drawn. Stop claude-glow before running it.
+right, and nothing is drawn. Stop or pause claude-glow before running it: your
+real sessions light the same screen edges the test reads.
 
 Between them, `test-overlay.ps1` and `test-grace.ps1` also check, by pixel
-colour, both glow colours and that blocked wins; a live `settings.ini` change;
-pause and preview expiry; the pulse; one sound for several sessions at once; the
-colour surviving a monitor change; a killed session's block swept within
-seconds; a finished turn re-shown after a lock and unlock; and that the overlay
-never loads WinForms.
+colour, both glow colours and that blocked wins; that a kind with its glow off
+leaves the edges dark yet still sounds, that the other kind's colour shows
+instead, and that the manual flag glows with both off; a live `settings.ini`
+change; pause and preview expiry; the pulse; one sound for several sessions at
+once; the colour surviving a monitor change; a killed session's block swept
+within seconds; a finished turn re-shown after a lock and unlock; and that the
+overlay never loads WinForms, nor the toast runtime while toasts are off.
+`test-grace.ps1` samples the top edge over a black backdrop of its own, so a
+window title changing behind the strip can't fail a check.
+
+`test-overlay.ps1` also opens the tray menu on its test overlay and reads it
+back: the status line, the waiting rows (blocked first, each with its age), every
+action in order with its icon, and a dark menu when Windows apps are dark. It
+saves a screenshot to `%TEMP%\glow-tray-menu.png` for checking by eye. And it
+runs `Glow.exe --uri` for a session that doesn't exist, which must exit 0 and
+open the settings window.
+
+`test-grace.ps1` checks toasts against a throwaway app id (`-ToastAppId`),
+registered for the run and deleted afterwards, reading the notification centre
+through `GlowToast` itself: exactly one toast for a block once it passes the
+grace, none inside it, none repeated; the block cleared through the real
+`glow.cmd off` takes its toast back; an answer's toast survives its marker
+expiring and goes once that session waits again; nothing while paused; and the
+overlay's private memory grows by under 8 MB and WinForms stays out. Every toast
+it shows is removed again.
 
 `test-settings.ps1` opens the settings window on a temp state directory and
 checks that it appears, that a second launch leaves one window, that an overlay
@@ -639,22 +775,26 @@ Get-Content "$env:LOCALAPPDATA\claude-glow\claude-glow.log" -Tail 40
 ```
 
 ```
-2026-12-13 09:12:04  start   pid 97468  blocked #FF7300  answer ready #3D9BFF  intensity 0.55  thickness 42  poll 150ms
+2026-12-13 09:12:04  start   pid 97468  blocked #FF7300  done #3D9BFF  intensity 0.55  thickness 42  pulse on  glow on/on  sound on/off  toast on/off  poll 150ms  (native)
 2026-12-13 09:12:04          grace 3000ms; a finished turn shows for 5000ms, a block stays until dealt with
 2026-12-13 09:12:04  screens 2 monitor(s), 8 strips for -173,1080,2256,1504;0,0,1920,1080;
 2026-12-13 09:31:47  glow    ON   blocked  waiting: project-alpha (blocked), beta (answer ready)
 2026-12-13 09:31:47  sound   blocked
+2026-12-13 09:31:47  toast   blocked project-alpha
 2026-12-13 09:33:02  tray    dismissed by click
+2026-12-13 09:33:02  toast   cleared project-alpha
 2026-12-13 09:33:02  glow    off
-2026-12-13 18:02:11  exit    from tray menu
+2026-12-13 18:02:11  exit    stopped on purpose (tray Exit or Stop)
 ```
 
+The start line's `glow`, `sound` and `toast` are each *blocked/answer ready*.
 `glow ON` names the colour showing and the sessions holding it up — useful when
 it won't clear and you want to know which session is still asking for you. The
 window's Waiting now list shows the same thing live.
 
 Startup config, the monitor layout it detected, every glow transition, sounds,
-swept sessions, turns re-shown after you were away, and tray actions. Repeated
+toasts shown and taken back, toast clicks, swept sessions, turns re-shown after
+you were away, and tray actions. Repeated
 errors are collapsed to one line with a count, and the log is truncated at 1 MB
 on startup. Please include it in bug reports.
 
@@ -711,6 +851,11 @@ Once installed, nothing runs through PowerShell: the shortcuts and hooks start
   little later, on the next tool call or turn.
 - **Self-healing is Windows-side only.** WSL hooks do not start the overlay; WSL
   sessions glow once it is running.
+- **A real toast click is checked by hand.** The tests run `Glow.exe --uri`
+  themselves; Windows handing it a click on a toast needs a person to click.
+- **The overlay remembers its toasts in memory.** It picks up blocked toasts
+  still waiting when it starts, but a block that clears while the overlay is not
+  running leaves its toast in the notification centre until you dismiss it.
 - **Non-ASCII project names outside the console code page show as `?`** in the
   waiting list. `cmd` writes the marker in the console's OEM code page, and
   switching it would cost an extra process on every hook. The marker is always
