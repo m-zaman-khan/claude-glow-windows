@@ -16,6 +16,8 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 Add-Type -Namespace G -Name W -MemberDefinition @'
   [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(System.IntPtr v);
+  [DllImport("user32.dll")] public static extern bool SetWindowPos(System.IntPtr h, System.IntPtr after, int x, int y, int cx, int cy, uint flags);
+  [DllImport("user32.dll")] public static extern void DisableProcessWindowsGhosting();
 '@
 [G.W]::SetProcessDpiAwarenessContext([IntPtr] -4) | Out-Null
 
@@ -70,6 +72,22 @@ $prof     = Join-Path $state 'profile'
 $claudeSs = Join-Path $prof '.claude\sessions'
 New-Item -ItemType Directory -Path $claudeSs -Force | Out-Null
 
+# Toasts go to a throwaway app id, never the real ClaudeCode.Glow entry in the
+# notification centre. Windows shows toasts only for an id it knows, so it is
+# registered for the run and deleted again in the finally below.
+$toastId  = "ClaudeCode.Glow.Test$PID"
+$toastReg = "HKCU:\Software\Classes\AppUserModelId\$toastId"
+$toastKeys = 'toast-blk', 'toast-done', 'toast-paused'
+try {
+New-Item -Path $toastReg -Force | Out-Null
+New-ItemProperty -LiteralPath $toastReg -Name 'DisplayName' -PropertyType String -Value 'Claude Code Glow (test)' -Force | Out-Null
+# The notification centre is read through GlowToast itself, loaded from the
+# built exe's bytes so the file is not locked against the cleanup.
+$asm = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($exe))
+$gt  = $asm.GetType('GlowToast')
+$gt.GetField('AppId').SetValue($null, $toastId)
+function Get-ToastCount([string] $key) { [int] $gt.GetMethod('CountInHistory').Invoke($null, @($key)) }
+
 # 2s grace, 3s ttl instead of 3s / 5s so the run stays short. -AwayTestMs: never
 # idle-away, or a quiet keyboard during the run would stop the sweeping tested
 # here; away is driven below by lock and unlock instead.
@@ -77,12 +95,25 @@ $savedProfile = $env:USERPROFILE; $savedCfgDir = $env:CLAUDE_CONFIG_DIR
 try {
     $env:USERPROFILE = $prof; Remove-Item Env:\CLAUDE_CONFIG_DIR -ErrorAction SilentlyContinue
     $p = Start-Process $exe -PassThru -WindowStyle Hidden `
-         -ArgumentList '-GraceMs','2000','-DoneTtlMs','3000','-AwayTestMs','2147483647','-StateDir',$state
+         -ArgumentList '-GraceMs','2000','-DoneTtlMs','3000','-AwayTestMs','2147483647','-StateDir',$state,'-ToastAppId',$toastId
 } finally {
     $env:USERPROFILE = $savedProfile
     if ($null -ne $savedCfgDir) { $env:CLAUDE_CONFIG_DIR = $savedCfgDir }
 }
 Start-Sleep -Seconds 3
+# A black backdrop under the sampled patch of the top edge, opened after the
+# overlay so its strips - which re-raise themselves whenever the glow comes on -
+# sit above it. Without it, whatever window is up there moves the pixels by
+# itself: an editor whose title changes while Claude works failed the dark
+# checks of a glow that was off. Never pumped, so ghosting is off for it.
+[G.W]::DisableProcessWindowsGhosting()
+$pb = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+$bw = [Math]::Min(440, $pb.Width)
+$backdrop = New-Object System.Windows.Forms.Form
+$backdrop.FormBorderStyle = 'None'; $backdrop.ShowInTaskbar = $false; $backdrop.BackColor = [System.Drawing.Color]::Black
+[G.W]::SetWindowPos($backdrop.Handle, [IntPtr] -1, $pb.X + [int](($pb.Width - $bw) / 2), $pb.Y, $bw, 40, 0x0050) | Out-Null   # TOPMOST; SHOWWINDOW | NOACTIVATE
+[System.Windows.Forms.Application]::DoEvents()
+Start-Sleep -Milliseconds 300
 $base = Get-Edge
 
 Write-Host ''
@@ -221,6 +252,75 @@ Start-Sleep -Seconds 2
 Assert 'dark again once they are dismissed'                             (Test-Dark)
 
 Write-Host ''
+Write-Host '=== toasts: one per wait, removed once it no longer applies ==='
+Assert 'toasts are off by default: none so far' ((Get-LogCount 'toast   ') -eq 0)
+# The real launcher, so a block is cleared exactly the way a hook clears it.
+$L = Write-GlowLauncher -StateDir $state
+function Invoke-Hook([string] $Action, [string] $Key, [string] $Project) {
+    # This process inherits Claude Code's own session id; put it back afterwards.
+    $ps = $env:CLAUDE_CODE_SESSION_ID; $pp = $env:CLAUDE_PROJECT_DIR
+    $env:CLAUDE_CODE_SESSION_ID = $Key; $env:CLAUDE_PROJECT_DIR = $Project
+    try { & cmd.exe /c $L.Cmd $Action 2>&1 | Out-Null }
+    finally {
+        if ($null -eq $ps) { Remove-Item Env:\CLAUDE_CODE_SESSION_ID -ErrorAction SilentlyContinue } else { $env:CLAUDE_CODE_SESSION_ID = $ps }
+        if ($null -eq $pp) { Remove-Item Env:\CLAUDE_PROJECT_DIR -ErrorAction SilentlyContinue } else { $env:CLAUDE_PROJECT_DIR = $pp }
+    }
+}
+$p.Refresh(); $privateBefore = $p.PrivateMemorySize64
+[IO.File]::WriteAllText($ini, "pulse=false`r`ntoastBlocked=true`r`ntoastDone=true`r`n")
+Start-Sleep -Seconds 1
+Invoke-Hook 'on' 'toast-blk' 'C:\work\toast-proj'
+Start-Sleep -Milliseconds 1200
+Assert 'no toast inside the grace'                          ((Get-ToastCount 'toast-blk') -eq 0)
+Start-Sleep -Seconds 2
+Assert 'past the grace: exactly one toast with its tag'     ((Get-ToastCount 'toast-blk') -eq 1)
+Assert 'logged "toast   blocked toast-proj", by folder'     ((Get-LogCount 'toast   blocked toast-proj') -eq 1)
+Start-Sleep -Seconds 1.5
+Assert 'no repeat while it keeps waiting'                   ((Get-ToastCount 'toast-blk') -eq 1 -and (Get-LogCount 'toast   blocked') -eq 1)
+Invoke-Hook 'off' 'toast-blk' 'C:\work\toast-proj'
+Start-Sleep -Seconds 1
+Assert 'answered through the hook: its toast is removed'    ((Get-ToastCount 'toast-blk') -eq 0)
+Assert 'logged "toast   cleared toast-proj"'                ((Get-LogCount 'toast   cleared toast-proj') -eq 1)
+
+Invoke-Hook 'done' 'toast-done' 'C:\work\done-proj'
+Start-Sleep -Seconds 2.8
+Assert 'an answer ready gets a toast too'                   ((Get-ToastCount 'toast-done') -eq 1)
+Assert 'logged "toast   answer ready done-proj"'            ((Get-LogCount 'toast   answer ready done-proj') -eq 1)
+Start-Sleep -Seconds 4
+Assert 'its marker expires by TTL and is swept'             (-not (Test-Path (Join-Path $sess 'toast-done.done')))
+Assert 'but its toast stays in the notification centre'     ((Get-ToastCount 'toast-done') -eq 1)
+Invoke-Hook 'on' 'toast-done' 'C:\work\done-proj'
+Start-Sleep -Milliseconds 800
+Assert 'the session waits again: the answer toast goes'     ((Get-ToastCount 'toast-done') -eq 0)
+Start-Sleep -Seconds 2
+Assert 'and the new block gets its own toast'               ((Get-ToastCount 'toast-done') -eq 1)
+Invoke-Hook 'off' 'toast-done' 'C:\work\done-proj'
+Start-Sleep -Seconds 1
+Assert 'which goes once that block is answered'             ((Get-ToastCount 'toast-done') -eq 0)
+
+[IO.File]::WriteAllText($paused, [DateTime]::UtcNow.AddHours(1).ToString('o'))
+Start-Sleep -Seconds 1
+Invoke-Hook 'on' 'toast-paused' 'C:\work\paused-proj'
+Start-Sleep -Seconds 3
+Assert 'paused: no toast'                                   ((Get-ToastCount 'toast-paused') -eq 0 -and (Get-LogCount 'toast   blocked paused-proj') -eq 0)
+Invoke-Hook 'off' 'toast-paused' 'C:\work\paused-proj'
+Remove-Item -LiteralPath $paused -Force
+Start-Sleep -Seconds 1
+
+Write-Host ''
+Write-Host '=== still lean after showing toasts ==='
+$p.Refresh()
+$ws = $p.WorkingSet64 / 1MB
+$grew = ($p.PrivateMemorySize64 - $privateBefore) / 1MB
+Write-Host ('working set {0:N1} MB, private memory +{1:N1} MB across the toasts, {2} modules' -f $ws, $grew, @($p.Modules).Count)
+Assert 'working set under 45 MB'                   ($ws -lt 45)
+# The overlay hands the toast runtime's mapped pages back, which makes the
+# working set alone easy to pass; what it actually keeps is private memory.
+Assert 'private memory grew under 8 MB'            ($grew -lt 8)
+Assert 'System.Windows.Forms is still not loaded'  (@($p.Modules | Where-Object { $_.ModuleName -like 'System.Windows.Forms*' }).Count -eq 0)
+[IO.File]::WriteAllText($ini, "pulse=false`r`n")
+
+Write-Host ''
 Write-Host '=== destroying a strip must not take the overlay with it ==='
 # Every monitor layout change destroys and rebuilds all the strips. Quitting on
 # their WM_DESTROY killed the overlay silently on every plug, unplug or sleep.
@@ -251,10 +351,23 @@ if ($strip -ne [IntPtr]::Zero) {
     Assert 'the overlay survives it' (-not $p.HasExited)
 }
 
-Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
-Start-Sleep -Milliseconds 400
-Remove-Item $exe -Force -ErrorAction SilentlyContinue
-Remove-Item $state -Recurse -Force -ErrorAction SilentlyContinue
+} finally {
+    if ($p) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+    if ($backdrop) { $backdrop.Dispose() }
+    Start-Sleep -Milliseconds 400
+    # The log is about to go with the state directory; on a failure it says why.
+    if ($fails -gt 0 -and (Test-Path -LiteralPath $log)) { Write-Host ''; Write-Host '--- overlay log ---'; Get-Content -LiteralPath $log -Tail 60 }
+    # Every toast this run could have shown, then the throwaway id itself, and
+    # the notification settings Windows created for it on its first toast.
+    if ($gt) { $waitKind = $asm.GetType('WaitKind') }
+    if ($gt) { foreach ($k in $toastKeys) {
+        foreach ($kind in 'Blocked', 'Done') { $gt.GetMethod('Remove').Invoke($null, @([Enum]::Parse($waitKind, $kind), $k)) | Out-Null }
+    } }
+    Remove-Item -LiteralPath $toastReg -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath "HKCU:\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings\$toastId" -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item $exe -Force -ErrorAction SilentlyContinue
+    Remove-Item $state -Recurse -Force -ErrorAction SilentlyContinue
+}
 Write-Host ''
 if ($fails -eq 0) { Write-Host 'all grace-rule checks passed' -ForegroundColor Green; exit 0 }
 Write-Host "$fails failed" -ForegroundColor Red

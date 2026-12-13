@@ -22,6 +22,14 @@ Add-Type -Namespace V -Name W -MemberDefinition @'
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern System.IntPtr FindWindowEx(System.IntPtr parent, System.IntPtr after, string cls, string title);
     [DllImport("user32.dll")] public static extern bool PostMessage(System.IntPtr h, uint m, System.IntPtr w, System.IntPtr l);
     [DllImport("user32.dll")] public static extern bool SystemParametersInfo(uint action, uint param, ref bool v, uint ini);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(System.IntPtr h);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(System.IntPtr h, System.Text.StringBuilder s, int n);
+    [DllImport("user32.dll")] public static extern System.IntPtr SendMessageTimeout(System.IntPtr h, uint m, System.IntPtr w, System.IntPtr l, uint flags, uint ms, out System.IntPtr result);
+    [DllImport("user32.dll")] public static extern bool AllowSetForegroundWindow(int pid);
+    [DllImport("user32.dll")] public static extern int GetMenuItemCount(System.IntPtr m);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetMenuString(System.IntPtr m, uint item, System.Text.StringBuilder s, int n, uint flags);
+    [DllImport("user32.dll")] public static extern bool GetMenuItemInfo(System.IntPtr m, uint item, bool byPosition, ref MENUITEMINFO mi);
+    public struct MENUITEMINFO { public uint cbSize, fMask, fType, fState, wID; public System.IntPtr hSubMenu, hbmpChecked, hbmpUnchecked, dwItemData, dwTypeData; public uint cch; public System.IntPtr hbmpItem; }
     public struct RECT { public int L, T, R, B; }
 '@
 
@@ -395,13 +403,157 @@ Set-Settings "pulse=false`r`n"
 Start-Sleep -Seconds 1
 
 Write-Host ''
+Write-Host '=== each kind lights the edges only while its glow is on ==='
+# Sound and toasts decide for themselves: a kind with its glow off still sounds.
+Get-ChildItem -LiteralPath $sessions -File -EA SilentlyContinue | Remove-Item -Force -EA SilentlyContinue
+function Get-DoneSounds { (Get-LogCount 'sound   answer ready') + (Get-LogCount 'sound   skipped (do not disturb)') }
+Set-Settings "pulse=false`r`nglowDone=false`r`nsoundDone=true`r`n"
+Start-Sleep -Milliseconds 1500
+$before = Get-EdgeSample
+$sounds = Get-DoneSounds
+New-Item -ItemType File -Path (Join-Path $sessions 'kind-done.done') -Force | Out-Null
+Start-Sleep -Seconds 2
+$doneOff = Get-EdgeSample
+Write-Host ('glowDone=false, answer ready   ' + (Format-Sample $doneOff $before))
+Assert 'glowDone=false: an answer ready leaves the edges dark' (Test-Dark $doneOff $before)
+Assert 'but with soundDone=true it still logs "sound   answer ready"' ((Get-DoneSounds) -eq $sounds + 1)
+Set-Settings "pulse=false`r`nglowBlocked=false`r`n"
+Start-Sleep -Milliseconds 1500
+New-Item -ItemType File -Path (Join-Path $sessions 'kind-blocked') -Force | Out-Null
+Start-Sleep -Seconds 2
+$doneOnly = Get-EdgeSample
+Write-Host ('glowBlocked=false, both wait   ' + (Format-Sample $doneOnly $before))
+Assert 'glowBlocked=false with both kinds waiting: still lit' (Test-Lit $doneOnly $before)
+Assert 'in the answer-ready colour, nearer #3D9BFF than #FF7300' (Test-Nearer $doneOnly $done $blocked)
+Set-Settings "pulse=false`r`nglowBlocked=false`r`nglowDone=false`r`n"
+Start-Sleep -Milliseconds 1500
+$bothOff = Get-EdgeSample
+Write-Host ('both glows off, both wait      ' + (Format-Sample $bothOff $before))
+Assert 'both glows off: dark while both kinds wait' (Test-Dark $bothOff $before)
+New-Item -ItemType File -Path $flag -Force | Out-Null
+Start-Sleep -Seconds 2
+$flagLit = Get-EdgeSample
+Write-Host ('both off, manual flag          ' + (Format-Sample $flagLit $before))
+Assert 'the manual flag still glows, in #FF7300' ((Test-Lit $flagLit $before) -and (Test-Nearer $flagLit $blocked $done))
+Remove-Item $flag -Force
+Get-ChildItem -LiteralPath $sessions -File -EA SilentlyContinue | Remove-Item -Force -EA SilentlyContinue
+Set-Settings "pulse=false`r`n"
+Start-Sleep -Milliseconds 1500
+
+Write-Host ''
 Write-Host '=== stays lean ==='
 $p.Refresh()
 $winforms = @($p.Modules | Where-Object { $_.ModuleName -like 'System.Windows.Forms*' })
+# Toasts are off by default, so their runtime must not have loaded either:
+# wpnapps.dll is Windows' notification client, the first toast maps it.
+$winrt = @($p.Modules | Where-Object { $_.ModuleName -in 'wpnapps.dll', 'Windows.ApplicationModel.dll' -or $_.ModuleName -like 'System.Runtime.WindowsRuntime*' })
 $ws = $p.WorkingSet64 / 1MB
 Write-Host ('working set {0:N1} MB, {1} modules' -f $ws, @($p.Modules).Count)
 Assert 'System.Windows.Forms is not loaded in overlay mode' ($winforms.Count -eq 0)
+Assert 'the toast runtime is not loaded while toasts are off' ($winrt.Count -eq 0)
 Assert 'working set under 45 MB' ($ws -lt 45)
+
+Write-Host ''
+Write-Host '=== the tray menu: native, dark when apps are dark, with icons ==='
+[IO.File]::WriteAllText((Join-Path $sessions 'menu-alpha'), "C:\work\claude-glow-windows`r`n")
+[IO.File]::WriteAllText((Join-Path $sessions 'menu-beta.done'), "C:\work\ledger-sync`r`n")
+Start-Sleep -Seconds 1
+function Find-MenuWindow {
+    $script:menuWnd = [IntPtr]::Zero
+    $mcb = [V.W+EnumProc] {
+        param($h, $lp)
+        $wpid = 0
+        [V.W]::GetWindowThreadProcessId($h, [ref]$wpid) | Out-Null
+        if ($wpid -eq $p.Id -and [V.W]::IsWindowVisible($h)) {
+            $sb = New-Object System.Text.StringBuilder 64
+            [V.W]::GetClassName($h, $sb, 64) | Out-Null
+            if ($sb.ToString() -eq '#32768') { $script:menuWnd = $h; return $false }
+        }
+        return $true
+    }
+    [V.W]::EnumWindows($mcb, [IntPtr]::Zero) | Out-Null
+    $script:menuWnd
+}
+[V.W]::AllowSetForegroundWindow($p.Id) | Out-Null
+[V.W]::PostMessage($owner, 0x8000, [IntPtr]::Zero, [IntPtr] 0x0205) | Out-Null   # WM_TRAY, WM_RBUTTONUP
+$menu = [IntPtr]::Zero
+for ($i = 0; $i -lt 30 -and $menu -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 100; $menu = Find-MenuWindow }
+Assert 'right-click opens the menu' ($menu -ne [IntPtr]::Zero)
+if ($menu -ne [IntPtr]::Zero) {
+    Start-Sleep -Milliseconds 400                      # the menu fades in
+    $r = New-Object V.W+RECT
+    [V.W]::GetWindowRect($menu, [ref]$r) | Out-Null
+    $mw = $r.R - $r.L; $mh = $r.B - $r.T
+    $shot = New-Object System.Drawing.Bitmap $mw, $mh
+    $g = [System.Drawing.Graphics]::FromImage($shot)
+    $g.CopyFromScreen($r.L, $r.T, 0, 0, (New-Object System.Drawing.Size($mw, $mh)))
+    $g.Dispose()
+    $menuPng = Join-Path $env:TEMP 'glow-tray-menu.png'
+    $shot.Save($menuPng, [System.Drawing.Imaging.ImageFormat]::Png)
+    $lum = 0.0; $n = 0
+    for ($y = 2; $y -lt $mh - 2; $y += 3) { for ($x = 2; $x -lt $mw - 2; $x += 3) {
+        $c = $shot.GetPixel($x, $y); $lum += 0.2126 * $c.R + 0.7152 * $c.G + 0.0722 * $c.B; $n++ } }
+    $shot.Dispose()
+    $lum = $lum / [Math]::Max(1, $n)
+    $appsLight = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' -EA SilentlyContinue).AppsUseLightTheme
+    Write-Host ('menu {0}x{1} px, mean luminance {2:N0}, AppsUseLightTheme {3}; screenshot {4}' -f $mw, $mh, $lum, $appsLight, $menuPng)
+    # Its items, read back through the menu window's HMENU (MN_GETHMENU).
+    $hmenu = [IntPtr]::Zero
+    [V.W]::SendMessageTimeout($menu, 0x01E1, [IntPtr]::Zero, [IntPtr]::Zero, 2, 2000, [ref]$hmenu) | Out-Null
+    $items = @(for ($i = 0; $i -lt [V.W]::GetMenuItemCount($hmenu); $i++) {
+        $sb = New-Object System.Text.StringBuilder 256
+        [V.W]::GetMenuString($hmenu, $i, $sb, 256, 0x400) | Out-Null           # MF_BYPOSITION
+        $mi = New-Object V.W+MENUITEMINFO
+        $mi.cbSize = [Runtime.InteropServices.Marshal]::SizeOf([type] [V.W+MENUITEMINFO]); $mi.fMask = 0x80   # MIIM_BITMAP
+        [V.W]::GetMenuItemInfo($hmenu, $i, $true, [ref]$mi) | Out-Null
+        [pscustomobject] @{ Text = $sb.ToString(); Icon = $mi.hbmpItem -ne [IntPtr]::Zero }
+    })
+    $items | ForEach-Object { Write-Host ('  {0} {1}' -f $(if ($_.Icon) { '[icon]' } else { '      ' }), ($_.Text -replace "`t", '  |  ')) }
+    $mid = [char] 0x00B7
+    $want = @("Claude Code Glow $mid Running $mid 2 waiting", '', 'Waiting now', 'claude-glow-windows', 'ledger-sync', '',
+              'Settings', 'Show on screen', 'Pause for 1 hour', 'Dismiss all', 'Open log', '', 'Exit')
+    $texts = @($items | ForEach-Object { ($_.Text -split "`t")[0] })
+    Assert 'header, waiting rows (blocked first), actions and Exit, as the mockup' (($texts -join '|') -eq ($want -join '|'))
+    Assert 'each row ends in a tab and its age' (($items[3].Text -match "`t\d+s$") -and ($items[4].Text -match "`t\d+s$"))
+    $iconAt = 0, 3, 4, 6, 7, 8, 9, 10, 12
+    Assert 'the header, the rows and every action carry a bitmap' (@($iconAt | Where-Object { $items.Count -gt $_ -and $items[$_].Icon }).Count -eq $iconAt.Count)
+    if ($appsLight -eq 0) { Assert 'dark, since Windows apps are dark' ($lum -lt 90) }
+    else { Assert 'light, since Windows apps are light' ($lum -gt 150) }
+    # Cancelling a menu: WM_CANCELMODE to its owner, as EndMenu's documentation says.
+    $res = [IntPtr]::Zero
+    [V.W]::SendMessageTimeout($owner, 0x001F, [IntPtr]::Zero, [IntPtr]::Zero, 2, 2000, [ref]$res) | Out-Null
+    Start-Sleep -Milliseconds 500
+    Assert 'and it closes again' ((Find-MenuWindow) -eq [IntPtr]::Zero)
+}
+Get-ChildItem -LiteralPath $sessions -File -EA SilentlyContinue | Remove-Item -Force -EA SilentlyContinue
+$p.Refresh()
+Assert 'overlay alive after the menu' (-not $p.HasExited)
+
+Write-Host ''
+Write-Host '=== --uri: a toast click for a session that cannot be found opens the window ==='
+$psi = New-Object Diagnostics.ProcessStartInfo $overlay, "--uri `"claude-glow:jump?session=no-such-session`" -StateDir `"$testState`""
+$psi.UseShellExecute = $false
+$u = [Diagnostics.Process]::Start($psi)
+$uExited = $u.WaitForExit(10000)
+Assert '--uri exits, with 0' ($uExited -and $u.ExitCode -eq 0)
+$exeName = [IO.Path]::GetFileName($overlay)
+$win = $null
+for ($i = 0; $i -lt 40 -and -not $win; $i++) {
+    Start-Sleep -Milliseconds 200
+    $cand = @(Get-CimInstance Win32_Process -Filter "Name='$exeName'" | Where-Object { $_.CommandLine -match '--settings' })
+    foreach ($c in $cand) {
+        $sp = Get-Process -Id $c.ProcessId -ErrorAction SilentlyContinue
+        if ($sp -and $sp.MainWindowTitle -eq 'Claude Code Glow') { $win = $sp }
+    }
+}
+# By its folder name: the overlay passes the full path on, and %TEMP% may be
+# spelled with 8.3 short names here but expanded there.
+Assert 'and the settings window opens, on the same state dir' (
+    $win -and ((Get-CimInstance Win32_Process -Filter "ProcessId=$($win.Id)").CommandLine -like "*$(Split-Path $testState -Leaf)*"))
+if ($win) {
+    $win.CloseMainWindow() | Out-Null
+    if (-not $win.WaitForExit(5000)) { Stop-Process -Id $win.Id -Force -ErrorAction SilentlyContinue }
+}
 
 Write-Host ''
 Write-Host '=== --ensure revives the overlay, unless stopped ==='
