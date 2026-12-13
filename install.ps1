@@ -4,7 +4,7 @@
 
 .DESCRIPTION
   1. Compiles Glow.exe - the overlay and its settings window - from the sources
-     beside this script
+     beside this script, and registers it with Windows for toasts (per user)
   2. Merges the hook entries into %USERPROFILE%\.claude\settings.json
      (a timestamped backup is written alongside first)
   3. Adds Start menu -> "Claude Code Glow", which opens the settings window
@@ -127,6 +127,15 @@ Re-run with -Verbose to see the compiler output.
         throw "Could not replace $glowExe - something still has it open (an elevated copy of the overlay?). Close it and run install.ps1 again."
     }
     Write-Host "Overlay:  Glow.exe (~30 MB) - compiled to $runTarget"
+
+    # --- 0b. Toasts ------------------------------------------------------------
+    # Windows shows toasts only for an app id it knows, and hands a clicked one's
+    # claude-glow: link to Glow.exe --uri. Both are per-user keys under HKCU.
+    $toastIcon = Join-Path $stateDir 'glow.png'
+    Write-GlowPng -Path $toastIcon
+    Register-GlowToastApp -IconPath $toastIcon
+    Register-GlowProtocol -ExePath $runTarget
+    Write-Host 'Toasts:   registered with Windows (off until you turn them on in Settings)'
 
     # --- 0. Launcher scripts ---------------------------------------------------
     # The hooks call these rather than writing the flag inline, so each session gets
