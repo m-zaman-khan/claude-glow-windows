@@ -862,17 +862,17 @@ internal static class GlowSettings
             string detail = "";
             for (int i = 0; i < healthDirs.Count; i++) {
                 if (!healthWired[i]) unwired.Add(Path.GetFileName(healthDirs[i]));
-                detail += (i > 0 ? "\r\n" : "") + healthDirs[i] + (healthWired[i] ? " — wired" : " — not wired");
+                detail += (i > 0 ? "\r\n" : "") + healthDirs[i] + (healthWired[i] ? " \u2014 wired" : " \u2014 not wired");
             }
             if (unwired.Count > 0) {
-                health.Set(false, new string[] { "Not wired: " + string.Join(", ", unwired.ToArray()) + " — run install.ps1 again" }, detail);
+                health.Set(false, new string[] { "Not wired: " + string.Join(", ", unwired.ToArray()) + " \u2014 run install.ps1 again" }, detail);
                 return;
             }
             // Even entries are text, odd ones numbers (set in Cascadia Mono).
             List<string> parts = new List<string>();
             parts.Add("Hooks wired in ");
             parts.Add(healthDirs.Count.ToString(CultureInfo.InvariantCulture));
-            string tail = (healthDirs.Count == 1 ? " folder" : " folders") + " · last signal ";
+            string tail = (healthDirs.Count == 1 ? " folder" : " folders") + " \u00B7 last signal ";
             DateTime? last = GlowHealth.LastSignal(Sd);
             double ago = last.HasValue ? (now - last.Value).TotalSeconds : 0;
             if (!last.HasValue) parts.Add(tail + "no signal yet");
@@ -1880,7 +1880,7 @@ internal static class GlowSettings
         protected override void Draw(Graphics g)
         {
             Color c = ok ? P.Muted : P.Error;
-            DrawText(g, ok ? "" : "", F.Ic12, c, L(0, 0, 18, LH), StringAlignment.Near, StringAlignment.Center);
+            DrawText(g, ok ? "\uE73E" : "\uE7BA", F.Ic12, c, L(0, 0, 18, LH), StringAlignment.Near, StringAlignment.Center);
             // Text and numbers in two fonts share one baseline, centred on the text.
             float baseline = (LH * S + Metric(F.Small, true) - Metric(F.Small, false)) / 2;
             float x = 18 * S, right = LW * S;
