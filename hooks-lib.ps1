@@ -232,7 +232,7 @@ function Build-GlowExe {
     Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
     # The overlay, the shared contract and the settings window build into one exe.
     $dir = Split-Path -Parent $SourcePath
-    $sources = @($SourcePath) + @(foreach ($name in 'GlowShared.cs', 'GlowSettings.cs', 'GlowJump.cs') {
+    $sources = @($SourcePath) + @(foreach ($name in 'GlowShared.cs', 'GlowSettings.cs', 'GlowJump.cs', 'GlowToast.cs') {
         $p = Join-Path $dir $name
         if (Test-Path -LiteralPath $p) { $p }
     })
@@ -243,9 +243,19 @@ function Build-GlowExe {
     $iconArgs = @()
     try { Write-GlowIcon -Path $ico; $iconArgs = @("/win32icon:$ico") }
     catch { Write-Verbose "No icon: $_" }
+    # Toasts call Windows' own notification API. Its metadata ships with Windows
+    # (System32\WinMetadata) and the bridge to it with the .NET Framework beside
+    # csc, so nothing is downloaded. Verified with the in-box csc on Windows 11.
+    $fw = Split-Path -Parent $csc
+    $wm = Join-Path $env:WINDIR 'System32\WinMetadata'
+    $winrtArgs = @(foreach ($r in (Join-Path $wm 'Windows.UI.winmd'), (Join-Path $wm 'Windows.Data.winmd'),
+                                  (Join-Path $wm 'Windows.Foundation.winmd'),
+                                  (Join-Path $fw 'System.Runtime.WindowsRuntime.dll'), (Join-Path $fw 'System.Runtime.dll')) {
+        if (Test-Path -LiteralPath $r) { "/r:$r" }
+    })
     $out = & $csc /nologo /target:winexe /optimize+ /platform:anycpu `
                   /out:"$tmp" /r:System.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Management.dll `
-                  $iconArgs $sources 2>&1
+                  $winrtArgs $iconArgs $sources 2>&1
     Remove-Item -LiteralPath $ico -Force -ErrorAction SilentlyContinue
     if (-not (Test-Path -LiteralPath $tmp)) {
         Write-Verbose (($out | Out-String).Trim())

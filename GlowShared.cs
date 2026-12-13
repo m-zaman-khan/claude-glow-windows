@@ -49,6 +49,12 @@ public sealed class GlowConfig
     public bool Pulse         = true;
     public bool SoundBlocked  = false;
     public bool SoundDone     = false;
+    // Each kind of wait, each channel. Glow on for both and toasts off is what
+    // every earlier version did, so a settings.ini without these keys changes nothing.
+    public bool GlowBlocked   = true;
+    public bool GlowDone      = true;
+    public bool ToastBlocked  = false;
+    public bool ToastDone     = false;
     public int GraceMs        = 3000;
     public int DoneTtlMs      = 5000;
     public int FadeMs         = 180;
@@ -82,6 +88,10 @@ public sealed class GlowConfig
                 case "pulse":        Pulse = ParseBool(v); return true;
                 case "soundblocked": SoundBlocked = ParseBool(v); return true;
                 case "sounddone":    SoundDone = ParseBool(v); return true;
+                case "glowblocked":  GlowBlocked = ParseBool(v); return true;
+                case "glowdone":     GlowDone = ParseBool(v); return true;
+                case "toastblocked": ToastBlocked = ParseBool(v); return true;
+                case "toastdone":    ToastDone = ParseBool(v); return true;
                 case "gracems":      GraceMs = Math.Max(0, int.Parse(v, ic)); return true;
                 case "donettlms":    DoneTtlMs = Math.Max(0, int.Parse(v, ic)); return true;
                 case "fadems":       FadeMs = Math.Max(0, int.Parse(v, ic)); return true;
@@ -135,6 +145,10 @@ public sealed class GlowConfig
         sb.Append("pulse=").Append(Pulse ? "true" : "false").Append("\r\n");
         sb.Append("soundBlocked=").Append(SoundBlocked ? "true" : "false").Append("\r\n");
         sb.Append("soundDone=").Append(SoundDone ? "true" : "false").Append("\r\n");
+        sb.Append("glowBlocked=").Append(GlowBlocked ? "true" : "false").Append("\r\n");
+        sb.Append("glowDone=").Append(GlowDone ? "true" : "false").Append("\r\n");
+        sb.Append("toastBlocked=").Append(ToastBlocked ? "true" : "false").Append("\r\n");
+        sb.Append("toastDone=").Append(ToastDone ? "true" : "false").Append("\r\n");
         sb.Append("graceMs=").Append(GraceMs.ToString(ic)).Append("\r\n");
         sb.Append("doneTtlMs=").Append(DoneTtlMs.ToString(ic)).Append("\r\n");
         sb.Append("fadeMs=").Append(FadeMs.ToString(ic)).Append("\r\n");

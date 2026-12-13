@@ -33,6 +33,8 @@ try {
     Check 'defaults: thickness 42'      ($d.Thickness -eq 42)
     Check 'defaults: pulse on, 4000ms'  ($d.Pulse -and $d.PulseMs -eq 4000)
     Check 'defaults: sound off'         (-not $d.SoundBlocked -and -not $d.SoundDone)
+    Check 'defaults: glow on for both kinds'  ($d.GlowBlocked -and $d.GlowDone)
+    Check 'defaults: toasts off'              (-not $d.ToastBlocked -and -not $d.ToastDone)
     Check 'defaults: grace 3000, ttl 5000' ($d.GraceMs -eq 3000 -and $d.DoneTtlMs -eq 5000)
 
     $ini = Join-Path $tmp 'settings.ini'
@@ -60,12 +62,14 @@ try {
     $r.BlockedColor = [Drawing.Color]::FromArgb(1, 2, 3); $r.DoneColor = [Drawing.Color]::FromArgb(4, 5, 6)
     $r.Intensity = 0.3; $r.Thickness = 77; $r.Pulse = $false; $r.SoundBlocked = $true; $r.SoundDone = $true
     $r.GraceMs = 1111; $r.DoneTtlMs = 2222; $r.FadeMs = 333; $r.PollMs = 444; $r.PulseMs = 5555
+    $r.GlowBlocked = $false; $r.GlowDone = $true; $r.ToastBlocked = $true; $r.ToastDone = $false
     $r.Save($ini)
     $b = [GlowConfig]::Load($ini)
     Check 'save/load round-trips every field' (
         [GlowConfig]::Hex($b.BlockedColor) -eq '#010203' -and [GlowConfig]::Hex($b.DoneColor) -eq '#040506' -and
         $b.Intensity -eq 0.3 -and $b.Thickness -eq 77 -and -not $b.Pulse -and $b.SoundBlocked -and $b.SoundDone -and
-        $b.GraceMs -eq 1111 -and $b.DoneTtlMs -eq 2222 -and $b.FadeMs -eq 333 -and $b.PollMs -eq 444 -and $b.PulseMs -eq 5555)
+        $b.GraceMs -eq 1111 -and $b.DoneTtlMs -eq 2222 -and $b.FadeMs -eq 333 -and $b.PollMs -eq 444 -and $b.PulseMs -eq 5555 -and
+        -not $b.GlowBlocked -and $b.GlowDone -and $b.ToastBlocked -and -not $b.ToastDone)
     Check 'save leaves no temp file' (-not (Test-Path "$ini.tmp"))
 
     Write-Host 'paths and identity'
