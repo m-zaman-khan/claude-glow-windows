@@ -157,36 +157,54 @@ exit 0
     return [pscustomobject] @{ Cmd = $cmdPath; Sh = $shPath }
 }
 
+function Get-GlowRingPng {
+    <#
+      The app's mark: the tray dot's orange as a ring, like the settings window's
+      - a clear centre, a crisp inner edge and a soft outer fade - drawn
+      anti-aliased at $Size px and returned as PNG bytes. Drawn at build time so
+      the repo stays text.
+    #>
+    param([Parameter(Mandatory)] [int] $Size)
+
+    Add-Type -AssemblyName System.Drawing
+    $bmp   = New-Object System.Drawing.Bitmap $Size, $Size
+    $g     = [System.Drawing.Graphics]::FromImage($bmp)
+    $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+    $shape = New-Object System.Drawing.Drawing2D.GraphicsPath
+    $shape.AddEllipse(0, 0, $Size, $Size)
+    $brush = New-Object System.Drawing.Drawing2D.PathGradientBrush $shape
+    # The mockup's radial-gradient stops, from the rim (0) to the centre
+    # (1): fade in to 30%, rise to 95% at the ring's inner edge, then clear.
+    $blend = New-Object System.Drawing.Drawing2D.ColorBlend 5
+    $blend.Colors    = [System.Drawing.Color[]] @(foreach ($a in 0, 77, 242, 0, 0) {
+                           [System.Drawing.Color]::FromArgb($a, 0xFF, 0x73, 0x00) })
+    $blend.Positions = [single[]] @(0, 0.08, 0.44, 0.53, 1)
+    $brush.InterpolationColors = $blend
+    $g.FillEllipse($brush, 0, 0, $Size, $Size)
+    $ms = New-Object System.IO.MemoryStream
+    $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
+    , $ms.ToArray()
+    $brush.Dispose(); $shape.Dispose(); $g.Dispose(); $bmp.Dispose(); $ms.Dispose()
+}
+
+function Write-GlowPng {
+    # The ring as a PNG: the toast's logo and the toast app id's icon.
+    param(
+        [Parameter(Mandatory)] [string] $Path,
+        [int] $Size = 64
+    )
+    [System.IO.File]::WriteAllBytes($Path, (Get-GlowRingPng -Size $Size))
+}
+
 function Write-GlowIcon {
     <#
-      The app icon: the tray dot's orange as a ring, like the settings window's
-      mark - a clear centre, a crisp inner edge and a soft outer fade. Drawn at
-      build time so the repo stays text. PNG frames in an .ico container, which
-      Windows has read at every size since Vista.
+      The exe's icon: the ring at four sizes, as PNG frames in an .ico
+      container, which Windows has read at every size since Vista.
     #>
     param([Parameter(Mandatory)] [string] $Path)
 
-    Add-Type -AssemblyName System.Drawing
     $sizes = 16, 32, 48, 256
-    $frames = foreach ($s in $sizes) {
-        $bmp   = New-Object System.Drawing.Bitmap $s, $s
-        $g     = [System.Drawing.Graphics]::FromImage($bmp)
-        $shape = New-Object System.Drawing.Drawing2D.GraphicsPath
-        $shape.AddEllipse(0, 0, $s, $s)
-        $brush = New-Object System.Drawing.Drawing2D.PathGradientBrush $shape
-        # The mockup's radial-gradient stops, from the rim (0) to the centre
-        # (1): fade in to 30%, rise to 95% at the ring's inner edge, then clear.
-        $blend = New-Object System.Drawing.Drawing2D.ColorBlend 5
-        $blend.Colors    = [System.Drawing.Color[]] @(foreach ($a in 0, 77, 242, 0, 0) {
-                               [System.Drawing.Color]::FromArgb($a, 0xFF, 0x73, 0x00) })
-        $blend.Positions = [single[]] @(0, 0.08, 0.44, 0.53, 1)
-        $brush.InterpolationColors = $blend
-        $g.FillEllipse($brush, 0, 0, $s, $s)
-        $ms = New-Object System.IO.MemoryStream
-        $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
-        , $ms.ToArray()
-        $brush.Dispose(); $shape.Dispose(); $g.Dispose(); $bmp.Dispose(); $ms.Dispose()
-    }
+    $frames = foreach ($s in $sizes) { , (Get-GlowRingPng -Size $s) }
 
     # ICONDIR, one ICONDIRENTRY per frame, then the PNGs themselves.
     $w = New-Object System.IO.BinaryWriter ([System.IO.File]::Create($Path))
@@ -331,6 +349,60 @@ function Set-GlowStartupApproved {
     $value = New-Object byte[] 12
     $value[0] = if ($Enabled) { 2 } else { 3 }
     New-ItemProperty -LiteralPath $key -Name $Name -PropertyType Binary -Value $value -Force | Out-Null
+}
+
+# Toasts need two per-user registrations, never HKLM. -ClassesRoot is there so
+# the tests can use a scratch key. The names are validated because an empty one
+# would point the uninstall's recursive delete at the parent key.
+function Register-GlowToastApp {
+    # Windows shows toasts only for an app id it knows; this names it and gives
+    # it the ring. No Start-menu shortcut is needed.
+    param(
+        [Parameter(Mandatory)] [string] $IconPath,
+        [ValidatePattern('^[\w.-]+$')] [string] $AppId = 'ClaudeCode.Glow',
+        [string] $ClassesRoot = 'HKCU:\Software\Classes'
+    )
+    $key = "$ClassesRoot\AppUserModelId\$AppId"
+    # Only when missing: New-Item -Force on an existing key recreates it empty.
+    if (-not (Test-Path -LiteralPath $key)) { New-Item -Path $key -Force | Out-Null }
+    New-ItemProperty -LiteralPath $key -Name 'DisplayName' -PropertyType String -Value 'Claude Code Glow' -Force | Out-Null
+    New-ItemProperty -LiteralPath $key -Name 'IconUri'     -PropertyType String -Value $IconPath -Force | Out-Null
+}
+
+function Unregister-GlowToastApp {
+    param(
+        [ValidatePattern('^[\w.-]+$')] [string] $AppId = 'ClaudeCode.Glow',
+        [string] $ClassesRoot = 'HKCU:\Software\Classes'
+    )
+    Remove-Item -LiteralPath "$ClassesRoot\AppUserModelId\$AppId" -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+function Register-GlowProtocol {
+    # A clicked toast opens claude-glow:..., which Windows hands to Glow.exe --uri.
+    param(
+        [Parameter(Mandatory)] [string] $ExePath,
+        [ValidatePattern('^[A-Za-z][A-Za-z0-9+.-]*$')] [string] $Scheme = 'claude-glow',
+        [string] $ClassesRoot = 'HKCU:\Software\Classes'
+    )
+    $key = "$ClassesRoot\$Scheme"
+    $values = [ordered] @{
+        $key                      = 'URL:Claude Code Glow'
+        "$key\DefaultIcon"        = "$ExePath,0"
+        "$key\shell\open\command" = '"{0}" --uri "%1"' -f $ExePath
+    }
+    foreach ($k in $values.Keys) {
+        if (-not (Test-Path -LiteralPath $k)) { New-Item -Path $k -Force | Out-Null }
+        Set-ItemProperty -LiteralPath $k -Name '(default)' -Value $values[$k]
+    }
+    New-ItemProperty -LiteralPath $key -Name 'URL Protocol' -PropertyType String -Value '' -Force | Out-Null
+}
+
+function Unregister-GlowProtocol {
+    param(
+        [ValidatePattern('^[A-Za-z][A-Za-z0-9+.-]*$')] [string] $Scheme = 'claude-glow',
+        [string] $ClassesRoot = 'HKCU:\Software\Classes'
+    )
+    Remove-Item -LiteralPath "$ClassesRoot\$Scheme" -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 function Get-GlowHookPair {

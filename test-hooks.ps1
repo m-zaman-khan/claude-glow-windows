@@ -515,19 +515,41 @@ try {
 # The Start menu entry and Task Manager show the exe's own icon.
 Write-Host 'icon'
 Add-Type -AssemblyName System.Drawing
+# Counts the ring's solid orange pixels and reads the centre's alpha.
+function Measure-Ring {
+    param([System.Drawing.Bitmap] $Bmp)
+    $orange = 0
+    for ($y = 0; $y -lt $Bmp.Height; $y++) {
+        for ($x = 0; $x -lt $Bmp.Width; $x++) {
+            $c = $Bmp.GetPixel($x, $y)
+            if ($c.A -gt 200 -and $c.R -gt 220 -and $c.G -gt 80 -and $c.G -lt 150 -and $c.B -lt 60) { $orange++ }
+        }
+    }
+    [pscustomobject] @{ Orange = $orange; CentreAlpha = $Bmp.GetPixel([int] ($Bmp.Width / 2), [int] ($Bmp.Height / 2)).A }
+}
 $ico = [System.Drawing.Icon]::ExtractAssociatedIcon($healExe)
 $bmp = $ico.ToBitmap()
-$orange = 0
-for ($y = 0; $y -lt $bmp.Height; $y++) {
-    for ($x = 0; $x -lt $bmp.Width; $x++) {
-        $c = $bmp.GetPixel($x, $y)
-        if ($c.A -gt 200 -and $c.R -gt 220 -and $c.G -gt 80 -and $c.G -lt 150 -and $c.B -lt 60) { $orange++ }
-    }
-}
-$centre = $bmp.GetPixel([int] ($bmp.Width / 2), [int] ($bmp.Height / 2))
+$ring = Measure-Ring $bmp
 $bmp.Dispose(); $ico.Dispose()
-Assert 'Glow.exe carries the orange ring' ($orange -gt 20)
-Assert '  with a clear centre'            ($centre.A -lt 40)
+Assert 'Glow.exe carries the orange ring' ($ring.Orange -gt 20)
+Assert '  with a clear centre'            ($ring.CentreAlpha -lt 40)
+
+# The toast's logo and the app id's icon: the same ring, as a 64 px PNG.
+Write-Host 'toast icon'
+$png = Join-Path $env:TEMP "claude-glow-png-$PID.png"
+try {
+    Write-GlowPng -Path $png
+    $bytes = [System.IO.File]::ReadAllBytes($png)
+    Assert 'Write-GlowPng writes a PNG' ($bytes.Length -gt 8 -and
+        $bytes[0] -eq 0x89 -and $bytes[1] -eq 0x50 -and $bytes[2] -eq 0x4E -and $bytes[3] -eq 0x47)
+    $ms  = New-Object System.IO.MemoryStream (, $bytes)
+    $bmp = New-Object System.Drawing.Bitmap $ms
+    $ring = Measure-Ring $bmp
+    Assert '  64 x 64 by default'      ($bmp.Width -eq 64 -and $bmp.Height -eq 64)
+    Assert '  holding the orange ring' ($ring.Orange -gt 100)
+    Assert '  with a clear centre'     ($ring.CentreAlpha -lt 40)
+    $bmp.Dispose(); $ms.Dispose()
+} finally { Remove-Item -LiteralPath $png -Force -ErrorAction SilentlyContinue }
 
 # --- shortcuts ---------------------------------------------------------------
 Write-Host 'shortcuts'
@@ -562,6 +584,75 @@ try {
     Remove-ItemProperty -LiteralPath $approvedKey -Name $scratch -ErrorAction SilentlyContinue
     if (-not $hadKey) { Remove-Item -LiteralPath $approvedKey -ErrorAction SilentlyContinue }
 }
+
+# --- toast registration -------------------------------------------------------
+# Windows shows toasts only for an app id it knows, and hands a clicked toast's
+# claude-glow: link to whatever the protocol key names. Everything here writes
+# under a scratch key; the real HKCU\Software\Classes entries are never touched.
+Write-Host 'toast registration'
+# The defaults are the production keys, and must match what Glow.exe sends.
+function Get-ParamDefault {
+    param([string] $Command, [string] $Name)
+    @((Get-Command $Command).ScriptBlock.Ast.Body.ParamBlock.Parameters |
+        Where-Object { $_.Name.VariablePath.UserPath -eq $Name })[0].DefaultValue.Value
+}
+$toastCs = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'GlowToast.cs') -Raw
+$csAppId  = [regex]::Match($toastCs, 'DefaultAppId\s*=\s*"([^"]+)"').Groups[1].Value
+$csScheme = [regex]::Match($toastCs, 'Scheme\s*=\s*"([^"]+)"').Groups[1].Value
+foreach ($cmd in 'Register-GlowToastApp', 'Unregister-GlowToastApp') {
+    Assert "$cmd defaults to GlowToast.cs's app id ($csAppId)" ((Get-ParamDefault $cmd 'AppId') -eq $csAppId)
+}
+foreach ($cmd in 'Register-GlowProtocol', 'Unregister-GlowProtocol') {
+    Assert "$cmd defaults to GlowToast.cs's scheme ($csScheme)" ((Get-ParamDefault $cmd 'Scheme') -eq $csScheme)
+}
+foreach ($cmd in 'Register-GlowToastApp', 'Unregister-GlowToastApp', 'Register-GlowProtocol', 'Unregister-GlowProtocol') {
+    Assert "$cmd defaults to HKCU:\Software\Classes" ((Get-ParamDefault $cmd 'ClassesRoot') -eq 'HKCU:\Software\Classes')
+}
+
+$classes = "HKCU:\Software\claude-glow-test-$([Guid]::NewGuid().ToString('N'))"
+$fakeExe = 'C:\Users\test user\AppData\Local\claude-glow\Glow.exe'
+$fakePng = 'C:\Users\test user\AppData\Local\claude-glow\glow.png'
+try {
+    $appKey = "$classes\AppUserModelId\ClaudeCode.Glow"
+    Register-GlowToastApp -IconPath $fakePng -ClassesRoot $classes
+    Register-GlowToastApp -IconPath $fakePng -ClassesRoot $classes   # re-install
+    $app = Get-Item -LiteralPath $appKey -ErrorAction SilentlyContinue
+    Assert 'app id key at AppUserModelId\ClaudeCode.Glow' ($null -ne $app)
+    Assert '  DisplayName "Claude Code Glow"'             ($app -and $app.GetValue('DisplayName') -eq 'Claude Code Glow')
+    Assert '  IconUri is the png'                         ($app -and $app.GetValue('IconUri') -eq $fakePng)
+    Unregister-GlowToastApp -ClassesRoot $classes
+    Assert 'Unregister-GlowToastApp removes it'           (-not (Test-Path -LiteralPath $appKey))
+    $threw = $false; try { Unregister-GlowToastApp -ClassesRoot $classes } catch { $threw = $true }
+    Assert '  and is quiet when it is already gone'       (-not $threw)
+
+    $proto = "$classes\claude-glow"
+    Register-GlowProtocol -ExePath $fakeExe -ClassesRoot $classes
+    Register-GlowProtocol -ExePath $fakeExe -ClassesRoot $classes    # re-install
+    $k = Get-Item -LiteralPath $proto -ErrorAction SilentlyContinue
+    Assert 'protocol key at claude-glow'                  ($null -ne $k)
+    Assert '  (default) "URL:Claude Code Glow"'           ($k -and $k.GetValue('') -eq 'URL:Claude Code Glow')
+    Assert '  "URL Protocol" present and empty'           ($k -and ($k.GetValueNames() -contains 'URL Protocol') -and
+                                                           $k.GetValue('URL Protocol') -eq '')
+    $icon = Get-Item -LiteralPath "$proto\DefaultIcon" -ErrorAction SilentlyContinue
+    Assert '  DefaultIcon is the exe, icon 0'             ($icon -and $icon.GetValue('') -eq "$fakeExe,0")
+    $open = Get-Item -LiteralPath "$proto\shell\open\command" -ErrorAction SilentlyContinue
+    Assert '  shell\open\command, quoted, with --uri "%1"' ($open -and
+        $open.GetValue('') -eq '"C:\Users\test user\AppData\Local\claude-glow\Glow.exe" --uri "%1"')
+    Assert '  as a plain string, so %1 is left alone'     ($open -and $open.GetValueKind('') -eq 'String')
+    Unregister-GlowProtocol -ClassesRoot $classes
+    Assert 'Unregister-GlowProtocol removes the whole key' (-not (Test-Path -LiteralPath $proto))
+    $threw = $false; try { Unregister-GlowProtocol -ClassesRoot $classes } catch { $threw = $true }
+    Assert '  and is quiet when it is already gone'       (-not $threw)
+
+    # An empty name would make the key to delete the classes root itself.
+    $threw = $false; try { Unregister-GlowProtocol -Scheme '' -ClassesRoot $classes } catch { $threw = $true }
+    Assert 'an empty scheme is refused'                   ($threw -and (Test-Path -LiteralPath $classes))
+    $threw = $false; try { Unregister-GlowToastApp -AppId '' -ClassesRoot $classes } catch { $threw = $true }
+    Assert 'an empty app id is refused'                   ($threw -and (Test-Path -LiteralPath "$classes\AppUserModelId"))
+} finally {
+    Remove-Item -LiteralPath $classes -Recurse -Force -ErrorAction SilentlyContinue
+}
+Assert 'the scratch key is gone' (-not (Test-Path -LiteralPath $classes))
 
 Write-Host ''
 if ($fails -eq 0) { Write-Host 'all checks passed' -ForegroundColor Green; exit 0 }

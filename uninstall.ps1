@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Remove claude-glow: stop it, drop the Startup and Start menu shortcuts, unwire the hooks.
+  Remove claude-glow: stop it, drop the shortcuts and toast registration, unwire the hooks.
 
 .DESCRIPTION
   A timestamped backup of settings.json is written before the hooks are removed.
@@ -37,6 +37,11 @@ foreach ($lnk in $shortcutPath, $startMenuPath) {
         Write-Host "Removed $lnk"
     }
 }
+
+# --- Toasts ----------------------------------------------------------------
+# The claude-glow: link and the toast app id. Quiet if they were never there.
+Unregister-GlowProtocol
+Unregister-GlowToastApp
 
 # --- Hooks -----------------------------------------------------------------
 foreach ($settingsPath in $settingsPaths) {
