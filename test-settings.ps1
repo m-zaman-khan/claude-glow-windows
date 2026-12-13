@@ -75,6 +75,27 @@ static class SettingsHarness {
     # breathing, so the window should be fully idle for the CPU check.
     Set-Content -LiteralPath (Join-Path $sd 'settings.ini') -Value 'pulse=false' -Encoding ASCII
 
+    # A throwaway user profile for the health line: GlowHealth finds config dirs
+    # through USERPROFILE and CLAUDE_CONFIG_DIR, so the window is launched with
+    # those pointing here. The real .claude folders are never read or touched.
+    # .claude is wired; .claude-work is not (yet).
+    $prof = Join-Path $tmp 'profile'
+    foreach ($d in '.claude', '.claude-work') { New-Item -ItemType Directory -Path (Join-Path $prof $d) -Force | Out-Null }
+    Set-Content -LiteralPath (Join-Path $prof '.claude\settings.json') -Value '{"hooks":{"Notification":[{"command":"claude-glow\\glow.cmd on"}]}}' -Encoding ASCII
+    Set-Content -LiteralPath (Join-Path $prof '.claude-work\settings.json') -Value '{}' -Encoding ASCII
+    Set-Content -LiteralPath (Join-Path $sd 'heartbeat') -Value '' -Encoding ASCII     # a hook just fired
+
+    function Start-Window {
+        $keep = $env:USERPROFILE, $env:CLAUDE_CONFIG_DIR
+        try {
+            $env:USERPROFILE = $prof
+            Remove-Item Env:CLAUDE_CONFIG_DIR -ErrorAction SilentlyContinue
+            $proc = Start-Process -FilePath $exe -ArgumentList $argLine -PassThru
+        } finally { $env:USERPROFILE = $keep[0]; $env:CLAUDE_CONFIG_DIR = $keep[1] }
+        [void]$started.Add($proc)
+        return $proc
+    }
+
     function Find-Window($proc, [int] $ms) {
         $sw = [Diagnostics.Stopwatch]::StartNew()
         while ($sw.ElapsedMilliseconds -lt $ms) {
@@ -88,15 +109,13 @@ static class SettingsHarness {
 
     # ---------------------------------------------------------------- opens
     Write-Host 'window'
-    $p = Start-Process -FilePath $exe -ArgumentList $argLine -PassThru
-    [void]$started.Add($p)
+    $p = Start-Window
     $hwnd = Find-Window $p 3000
     Assert 'a window titled "Claude Code Glow" appears within 3 s' ($hwnd -ne [IntPtr]::Zero)
     if ($hwnd -eq [IntPtr]::Zero) { throw 'no window; nothing else can be checked' }
 
     # ------------------------------------------------------- single instance
-    $p2 = Start-Process -FilePath $exe -ArgumentList $argLine -PassThru
-    [void]$started.Add($p2)
+    $p2 = Start-Window
     Assert 'a second launch exits within 3 s'  ($p2.WaitForExit(3000))
     $windows = @(Get-Process | Where-Object { $_.Path -eq $exe -and $_.MainWindowTitle -eq 'Claude Code Glow' })
     Assert 'leaving exactly one window'        ($windows.Count -eq 1 -and $windows[0].Id -eq $p.Id)
@@ -129,7 +148,7 @@ static class SettingsHarness {
             $o = $null
             if ([V.S]::AccessibleObjectFromWindow($h, -4, [ref]$iid, [ref]$o) -ne 0) { continue }   # OBJID_CLIENT
             # The comma: IAccessible is also enumerable, and PowerShell would unroll it.
-            if ((Acc $o 'accName') -eq $name) { return ,$o }
+            if ((Acc $o 'accName') -like $name) { return ,$o }
         }
         return $null
     }
@@ -152,6 +171,18 @@ static class SettingsHarness {
     $slider = Get-Accessible $hwnd 'Intensity'
     Assert 'the intensity slider reports its value (55%)' ($null -ne $slider -and (Acc $slider 'accValue') -eq '55%')
 
+    # ----------------------------------------------------------- health line
+    Write-Host 'health line'
+    $health = Get-Accessible $hwnd 'Not wired:*'
+    Assert 'an unwired folder is named, as static text' ($null -ne $health -and (Acc $health 'accRole') -eq 41)
+    if ($health) {
+        Assert 'by its leaf name, with what to do'  ((Acc $health 'accName') -like 'Not wired: .claude-work * run install.ps1 again')
+        $why = Acc $health 'accDescription'
+        Assert 'the description lists each full path, wired or not' (
+            $why -like ('*' + (Join-Path $prof '.claude') + ' * wired*') -and
+            $why -like ('*' + (Join-Path $prof '.claude-work') + ' * not wired*'))
+    }
+
     # -------------------------------------------------------------- screenshot
     $r = New-Object V.S+RECT
     [V.S]::GetWindowRect($hwnd, [ref]$r) | Out-Null
@@ -167,6 +198,21 @@ static class SettingsHarness {
     # ------------------------------------------------------------------ close
     [void]$p.CloseMainWindow()
     Assert 'closing the window ends its process' ($p.WaitForExit(3000))
+
+    # Wire the second folder and look again: the count, then the heartbeat's age.
+    Set-Content -LiteralPath (Join-Path $prof '.claude-work\settings.json') -Value '{"hooks":{"Stop":[{"command":"claude-glow\\glow.cmd done"}]}}' -Encoding ASCII
+    Set-Content -LiteralPath (Join-Path $sd 'heartbeat') -Value '' -Encoding ASCII
+    $p = Start-Window
+    $hwnd = Find-Window $p 3000
+    Start-Sleep -Milliseconds 300
+    $health = Get-Accessible $hwnd 'Hooks wired*'
+    Assert 'all wired: "Hooks wired in 2 folders"'       ($null -ne $health -and (Acc $health 'accName') -like 'Hooks wired in 2 folders * last signal *')
+    Assert 'a fresh heartbeat reads "last signal just now"' ($null -ne $health -and (Acc $health 'accName') -like '*last signal just now')
+    [IO.File]::SetLastWriteTimeUtc((Join-Path $sd 'heartbeat'), [DateTime]::UtcNow.AddMinutes(-3).AddSeconds(-5))
+    Start-Sleep -Milliseconds 1500      # the ~1 s status refresh re-reads the heartbeat
+    Assert 'one 3 minutes old reads "last signal 3 min ago"' ($null -ne $health -and (Acc $health 'accName') -like '*last signal 3 min ago')
+    [void]$p.CloseMainWindow()
+    [void]$p.WaitForExit(3000)
 
     # ----------------------------------------------------- Start with Windows
     # The real helpers, pointed at a scratch folder and a scratch registry key.

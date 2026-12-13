@@ -355,6 +355,7 @@ internal static class GlowSettings
         readonly Segmented seg;
         readonly StatusLine status;
         readonly ErrorLine error;
+        readonly HealthLine health;
         readonly SwatchRow swBlocked, swDone;
         readonly Slider intensity, thickness;
         readonly ToggleRow pulse, sndBlocked, sndDone, startup;
@@ -412,6 +413,7 @@ internal static class GlowSettings
             sndDone = Add(new ToggleRow(this, "When an answer is ready", null, false, Cfg.SoundDone,
                 delegate (bool on) { Cfg.SoundDone = on; Changed(WaitKind.None); if (on) Chime(); }), ref tab);
             startup = Add(new ToggleRow(this, "Start with Windows", null, true, ReadStartup(), SetStartup), ref tab);
+            health    = Add(new HealthLine(this), ref tab);
             logLink   = Add(new GlassButton(this, GlassButton.Kind.Link, null, "Open log", OpenLog), ref tab);
             resetLink = Add(new GlassButton(this, GlassButton.Kind.Link, null, "Reset to defaults", ResetDefaults), ref tab);
 
@@ -630,6 +632,7 @@ internal static class GlowSettings
             Place(pulse, 385, 279, 350, 34, 0);
             Place(sndBlocked, 385, 382, 350, 34, 0);
             Place(sndDone, 385, 416, 350, 34, 0);
+            Place(health, 388, 475, 344, 16, 0);              // 14 px above the footer rule
             Place(startup, 385, 517, startup.Natural(), 26, 0);
             float rw = resetLink.Natural(), lw = logLink.Natural();
             Place(resetLink, 736 - rw, 519, rw, 22, 3);         // its text ends at 732
@@ -839,6 +842,51 @@ internal static class GlowSettings
             }
             refresh.Interval = s == St.Starting ? 250 : 1000;
             RefreshWaiting(now);
+            RefreshHealth(now);
+        }
+
+        // Are the hooks wired, and when did one last fire? The heartbeat is one
+        // stat a second; the settings files rarely change, so read them every 10 s.
+        List<string> healthDirs;
+        List<bool> healthWired;
+        DateTime healthReadAt;
+
+        void RefreshHealth(DateTime now)
+        {
+            if (healthDirs == null || (now - healthReadAt).TotalSeconds >= 10 || now < healthReadAt) {
+                healthReadAt = now;
+                healthDirs = GlowHealth.ConfigDirs();
+                healthWired = healthDirs.ConvertAll<bool>(GlowHealth.IsWired);
+            }
+            List<string> unwired = new List<string>();
+            string detail = "";
+            for (int i = 0; i < healthDirs.Count; i++) {
+                if (!healthWired[i]) unwired.Add(Path.GetFileName(healthDirs[i]));
+                detail += (i > 0 ? "\r\n" : "") + healthDirs[i] + (healthWired[i] ? " \u2014 wired" : " \u2014 not wired");
+            }
+            if (unwired.Count > 0) {
+                health.Set(false, new string[] { "Not wired: " + string.Join(", ", unwired.ToArray()) + " \u2014 run install.ps1 again" }, detail);
+                return;
+            }
+            // Even entries are text, odd ones numbers (set in Cascadia Mono).
+            List<string> parts = new List<string>();
+            parts.Add("Hooks wired in ");
+            parts.Add(healthDirs.Count.ToString(CultureInfo.InvariantCulture));
+            string tail = (healthDirs.Count == 1 ? " folder" : " folders") + " \u00B7 last signal ";
+            DateTime? last = GlowHealth.LastSignal(Sd);
+            double ago = last.HasValue ? (now - last.Value).TotalSeconds : 0;
+            if (!last.HasValue) parts.Add(tail + "no signal yet");
+            else if (ago < 60) parts.Add(tail + "just now");
+            else {
+                long n; string unit;
+                if (ago < 3600) { n = (long)(ago / 60); unit = " min ago"; }
+                else if (ago < 86400) { n = (long)(ago / 3600); unit = " h ago"; }
+                else { n = (long)(ago / 86400); unit = " d ago"; }
+                parts.Add(tail);
+                parts.Add(n.ToString(CultureInfo.InvariantCulture));
+                parts.Add(unit);
+            }
+            health.Set(true, parts.ToArray(), detail);
         }
 
         string RunningMeta()
@@ -1799,6 +1847,53 @@ internal static class GlowSettings
         }
     }
 
+    // ---------------------------------------------------------------- health
+    // One quiet line: hooks wired and the last signal, or which folder isn't
+    // wired. The folder paths are in the tooltip and the accessible description.
+    sealed class HealthLine : GlassControl
+    {
+        bool ok = true;
+        string[] parts = new string[0];     // even: text, odd: a number (mono)
+
+        internal HealthLine(Window w) : base(w, false) { AccessibleRole = AccessibleRole.StaticText; }
+
+        internal void Set(bool ok, string[] parts, string detail)
+        {
+            string name = string.Concat(parts);
+            if (ok == this.ok && name == AccessibleName && detail == AccessibleDescription) return;
+            this.ok = ok;
+            this.parts = parts;
+            AccessibleName = name;
+            AccessibleDescription = detail;
+            W.Tips.SetToolTip(this, detail);
+            Notify(AccessibleEvents.NameChange);
+            Invalidate();
+        }
+
+        // Not disposed: Font.FontFamily hands back the font's own family object.
+        static float Metric(Font f, bool ascent)
+        {
+            FontFamily ff = f.FontFamily;
+            return f.Size * (ascent ? ff.GetCellAscent(f.Style) : ff.GetCellDescent(f.Style)) / ff.GetEmHeight(f.Style);
+        }
+
+        protected override void Draw(Graphics g)
+        {
+            Color c = ok ? P.Muted : P.Error;
+            DrawText(g, ok ? "\uE73E" : "\uE7BA", F.Ic12, c, L(0, 0, 18, LH), StringAlignment.Near, StringAlignment.Center);
+            // Text and numbers in two fonts share one baseline, centred on the text.
+            float baseline = (LH * S + Metric(F.Small, true) - Metric(F.Small, false)) / 2;
+            float x = 18 * S, right = LW * S;
+            for (int i = 0; i < parts.Length && x < right; i++) {
+                Font f = i % 2 == 1 ? F.Mono : F.Small;
+                float w = i == parts.Length - 1 ? right - x : W.Measure(parts[i], f);
+                float top = baseline - Metric(f, true);
+                DrawText(g, parts[i], f, c, new RectangleF(x, top, Math.Max(1, w + 1), LH * S), StringAlignment.Near, StringAlignment.Near);
+                x += w;
+            }
+        }
+    }
+
     // ----------------------------------------------------------------- error
     // Inline under the status, with an Open log link at its end.
     sealed class ErrorLine : GlassControl
@@ -1878,12 +1973,16 @@ internal static class GlowSettings
             W.Tips.SetToolTip(this, string.IsNullOrEmpty(s.Project) ? s.Name : s.Project);
         }
 
+        // Name is Claude's own session name when it has one; the tooltip keeps
+        // the project path.
         internal void Update(WaitingSession ns)
         {
+            bool renamed = s != null && s.Name != ns.Name;
             s = ns;
             Key = ns.Key;
             string m = (ns.Kind == WaitKind.Blocked ? "blocked" : "answer ready") + " \u00B7 " + Age(ns.Age);
             AccessibleName = "Dismiss " + ns.Name;
+            if (renamed) Invalidate();
             if (m == meta) return;
             meta = m;
             AccValue = m;
