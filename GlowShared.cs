@@ -69,7 +69,14 @@ public sealed class GlowConfig
                 case "color":
                 case "blockedcolor": BlockedColor = ParseColor(v); return true;
                 case "donecolor":    DoneColor = ParseColor(v); return true;
-                case "intensity":    Intensity = Math.Max(0.0, Math.Min(1.0, double.Parse(v, NumberStyles.Float, ic))); return true;
+                case "intensity": {
+                    // "NaN" parses, and slips past a clamp: Max/Min pass it straight
+                    // through, and an invisible glow is the worst failure there is.
+                    double d = double.Parse(v, NumberStyles.Float, ic);
+                    if (double.IsNaN(d) || double.IsInfinity(d)) return false;
+                    Intensity = Math.Max(0.0, Math.Min(1.0, d));
+                    return true;
+                }
                 case "thickness":    Thickness = Math.Max(1, Math.Min(400, int.Parse(v, ic))); return true;
                 case "pulse":        Pulse = ParseBool(v); return true;
                 case "soundblocked": SoundBlocked = ParseBool(v); return true;

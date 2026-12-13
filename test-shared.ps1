@@ -47,6 +47,11 @@ try {
     $g = [GlowConfig]::Load($ini)
     Check 'garbage file: defaults survive'   ([GlowConfig]::Hex($g.BlockedColor) -eq '#FF7300')
 
+    [IO.File]::WriteAllText($ini, "intensity=NaN`r`n")
+    Check 'NaN intensity keeps the default'   ([GlowConfig]::Load($ini).Intensity -eq 0.55)
+    [IO.File]::WriteAllText($ini, "intensity=Infinity`r`n")
+    Check 'infinite intensity keeps the default' ([GlowConfig]::Load($ini).Intensity -eq 0.55)
+
     $a = New-Object GlowConfig
     $a.ApplyArgs([string[]] @('--settings', '-Color', '#445566', '--ensure', '-StateDir', 'C:\x', '-Intensity', '0.7'))
     Check 'args: flags do not swallow values' ([GlowConfig]::Hex($a.BlockedColor) -eq '#445566' -and $a.Intensity -eq 0.7)
