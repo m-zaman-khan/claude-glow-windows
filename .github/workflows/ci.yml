@@ -45,6 +45,9 @@ jobs:
       - name: When the glow is allowed to appear
         shell: powershell
         run: .\test-grace.ps1
+      - name: Settings window launches, single instance, idle CPU
+        shell: powershell
+        run: .\test-settings.ps1
       - name: Overlay log
         if: always()
         shell: powershell
