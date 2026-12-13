@@ -1,12 +1,13 @@
 <#
-  Smoke-check for the overlay: starts it, confirms exactly one click-through
-  window lands on each monitor at the right physical pixels, toggles the flag,
-  then shuts it down.
+  Smoke-check for the overlay: starts it on a throwaway state directory,
+  confirms exactly one click-through window lands on each monitor at the right
+  physical pixels, reads the glow back off the screen in both colours, then
+  drives the settings file, preview, pulse, a monitor change and revival.
 
       powershell -ExecutionPolicy Bypass -File test-overlay.ps1
 
-  Stops a running claude-glow first, since the single-instance mutex would
-  otherwise turn the copy this test starts straight back off.
+  Never touches the live overlay or %LOCALAPPDATA%\claude-glow: the mutex is
+  namespaced by state directory, so both can run at once.
 #>
 #Requires -Version 5.1
 $ErrorActionPreference = 'Stop'
@@ -18,6 +19,9 @@ Add-Type -Namespace V -Name W -MemberDefinition @'
     [DllImport("user32.dll")] public static extern int  GetWindowLong(System.IntPtr h, int i);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(System.IntPtr h, out RECT r);
     [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(System.IntPtr v);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern System.IntPtr FindWindowEx(System.IntPtr parent, System.IntPtr after, string cls, string title);
+    [DllImport("user32.dll")] public static extern bool PostMessage(System.IntPtr h, uint m, System.IntPtr w, System.IntPtr l);
+    [DllImport("user32.dll")] public static extern bool SystemParametersInfo(uint action, uint param, ref bool v, uint ini);
     public struct RECT { public int L, T, R, B; }
 '@
 
@@ -32,25 +36,36 @@ $overlay = Build-GlowExe -SourcePath (Join-Path $PSScriptRoot 'Glow.cs') `
                          -OutputPath (Join-Path $env:TEMP "claude-glow-test-$PID.exe")
 if (-not $overlay) { Write-Host 'FAIL could not compile Glow.cs' -ForegroundColor Red; exit 1 }
 Write-Host "overlay under test: $overlay"
-$flag    = Join-Path $env:TEMP "claude-glow-overlay-$PID\glow"
 $err     = Join-Path $env:TEMP 'claude-glow-test-stderr.txt'
 $out     = Join-Path $env:TEMP 'claude-glow-test-stdout.txt'
 $fails   = 0
 function Assert { param([string]$N, [bool]$C)
     if ($C) { Write-Host "  ok   $N" } else { Write-Host "  FAIL $N" -ForegroundColor Red; $script:fails++ } }
 
-Remove-Item $flag, $err, $out -Force -ErrorAction SilentlyContinue
-
 # Its own throwaway state directory, so a live overlay is neither disturbed nor
-# left with markers if this run is interrupted. The mutex is namespaced by state
-# directory, so both can run at once.
+# left with markers if this run is interrupted.
 $testState = Join-Path $env:TEMP "claude-glow-overlay-$PID"
-New-Item -ItemType Directory -Path (Join-Path $testState 'sessions') -Force | Out-Null
+$sessions  = Join-Path $testState 'sessions'
+$flag      = Join-Path $testState 'glow'
+$ini       = Join-Path $testState 'settings.ini'
+$log       = Join-Path $testState 'claude-glow.log'
+$stopped   = Join-Path $testState 'stopped'
+Remove-Item $err, $out -Force -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Path $sessions -Force | Out-Null
+function Set-Settings([string] $text) { [IO.File]::WriteAllText($ini, $text) }
+function Get-LogCount([string] $text) {
+    @(Select-String -LiteralPath $log -Pattern $text -SimpleMatch -ErrorAction SilentlyContinue).Count }
+
+# A steady glow for the colour checks; the pulse case switches it on by itself.
+Set-Settings "pulse=false`r`n"
+# Any normal start must clear a deliberate stop.
+New-Item -ItemType File -Path $stopped -Force | Out-Null
 
 # Grace off: this file is about geometry and pixels. When the glow is allowed to
-# appear is a timing question, and test-grace.ps1 owns it.
+# appear is a timing question, and test-grace.ps1 owns it. Full intensity so the
+# colour checks hold whatever the wallpaper behind the band is.
 $p = Start-Process $overlay -PassThru -WindowStyle Hidden -RedirectStandardError $err -RedirectStandardOutput $out `
-     -ArgumentList '-GraceMs', '0', '-DoneTtlMs', '600000', '-StateDir', $testState
+     -ArgumentList '-GraceMs', '0', '-DoneTtlMs', '600000', '-Intensity', '1', '-StateDir', $testState
 Start-Sleep -Seconds 5
 
 if ($p.HasExited) {
@@ -59,6 +74,7 @@ if ($p.HasExited) {
     exit 1
 }
 Assert 'overlay alive after 5s' $true
+Assert 'a normal start clears stopped' (-not (Test-Path $stopped))
 
 # Collect the overlay's real (non-message-only, sized) top-level windows.
 $found = New-Object System.Collections.ArrayList
@@ -133,8 +149,24 @@ function Get-EdgeSample {
         }
     }
     $bmp.Dispose()
-    [pscustomobject] @{ R = $sr / $n; G = $sg / $n; B = $sb / $n; Warmth = ($sr - $sb) / $n }
+    [pscustomobject] @{ R = $sr / $n; G = $sg / $n; B = $sb / $n }
 }
+
+# Euclidean RGB distance. "Lit" is distance from the dark baseline; "which
+# colour" is which expected colour the sample sits nearer to. Warmth (red minus
+# blue) used to stand in for both, and cannot see a blue glow at all.
+function Get-Rgb([string] $hex) {
+    $c = [System.Drawing.ColorTranslator]::FromHtml($hex); [pscustomobject] @{ R = $c.R; G = $c.G; B = $c.B } }
+function Get-Distance($a, $b) {
+    [Math]::Sqrt([Math]::Pow($a.R - $b.R, 2) + [Math]::Pow($a.G - $b.G, 2) + [Math]::Pow($a.B - $b.B, 2)) }
+function Test-Lit($s, $base)  { (Get-Distance $s $base) -gt 25 }
+function Test-Dark($s, $base) { (Get-Distance $s $base) -lt 8 }
+function Test-Nearer($s, $want, $other) { (Get-Distance $s $want) -lt (Get-Distance $s $other) }
+function Format-Sample($s, $base) {
+    'R{0,6:N1} G{1,6:N1} B{2,6:N1}  lift {3,6:N1}' -f $s.R, $s.G, $s.B, (Get-Distance $s $base) }
+$blocked = Get-Rgb '#FF7300'
+$done    = Get-Rgb '#3D9BFF'
+$green   = Get-Rgb '#20C060'
 
 $before = Get-EdgeSample
 New-Item -ItemType File -Path $flag -Force | Out-Null
@@ -148,15 +180,14 @@ $after = Get-EdgeSample
 Assert 'survives glow off' (-not $p.HasExited)
 
 Write-Host ''
-Write-Host ('top-edge pixels   off: R{0,6:N1} G{1,6:N1} B{2,6:N1}  warmth {3,7:N1}' -f $before.R, $before.G, $before.B, $before.Warmth)
-Write-Host ('                   on: R{0,6:N1} G{1,6:N1} B{2,6:N1}  warmth {3,7:N1}' -f $during.R, $during.G, $during.B, $during.Warmth)
-Write-Host ('              cleared: R{0,6:N1} G{1,6:N1} B{2,6:N1}  warmth {3,7:N1}' -f $after.R, $after.G, $after.B, $after.Warmth)
+Write-Host ('top-edge pixels   off: ' + (Format-Sample $before $before))
+Write-Host ('                   on: ' + (Format-Sample $during $before))
+Write-Host ('              cleared: ' + (Format-Sample $after $before))
 Write-Host ''
 
-# Warmth (red minus blue) rather than raw brightness, so the check does not
-# depend on what the wallpaper happens to be behind the band.
-Assert 'glow is actually visible on screen' (($during.Warmth - $before.Warmth) -gt 8)
-Assert 'glow leaves no residue when cleared' ([Math]::Abs($after.Warmth - $before.Warmth) -lt 6)
+Assert 'glow is actually visible on screen' (Test-Lit $during $before)
+Assert 'the manual flag glows in the blocked colour' (Test-Nearer $during $blocked $done)
+Assert 'glow leaves no residue when cleared' (Test-Dark $after $before)
 
 # The bottom edge specifically: the taskbar is WS_EX_TOPMOST too, and it will
 # sit above these strips unless the overlay re-asserts topmost.
@@ -168,19 +199,16 @@ Remove-Item $flag -Force -ErrorAction SilentlyContinue
 Start-Sleep -Seconds 2
 $bAfter = Get-EdgeSample -Edge Bottom
 Write-Host ''
-Write-Host ('bottom edge       off: warmth {0,7:N1}' -f $bBefore.Warmth)
-Write-Host ('                   on: warmth {0,7:N1}' -f $bDuring.Warmth)
-Write-Host ('              cleared: warmth {0,7:N1}' -f $bAfter.Warmth)
+Write-Host ('bottom edge       off: ' + (Format-Sample $bBefore $bBefore))
+Write-Host ('                   on: ' + (Format-Sample $bDuring $bBefore))
+Write-Host ('              cleared: ' + (Format-Sample $bAfter $bBefore))
 Write-Host ''
-Assert 'bottom band is visible, not hidden behind the taskbar' (
-    ($bDuring.Warmth - $bBefore.Warmth) -gt 8)
-Assert 'bottom band clears too' ([Math]::Abs($bAfter.Warmth - $bBefore.Warmth) -lt 6)
+Assert 'bottom band is visible, not hidden behind the taskbar' (Test-Lit $bDuring $bBefore)
+Assert 'bottom band clears too' (Test-Dark $bAfter $bBefore)
 
 # Two concurrent sessions. The bug this guards: one session finishing a tool
 # call used to delete the single shared flag and drop the other session's
 # request for attention on the floor.
-$sessions = Join-Path $env:TEMP "claude-glow-overlay-$PID\sessions"
-New-Item -ItemType Directory -Path $sessions -Force | Out-Null
 Get-ChildItem -LiteralPath $sessions -File -EA SilentlyContinue | Remove-Item -Force -EA SilentlyContinue
 
 New-Item -ItemType File -Path (Join-Path $sessions 'C_code_project-alpha') -Force | Out-Null
@@ -196,19 +224,217 @@ Remove-Item (Join-Path $sessions 'C_code_project-alpha') -Force
 Start-Sleep -Seconds 2
 $noneWaiting = Get-EdgeSample
 
-Write-Host ('two sessions waiting  warmth {0,7:N1}' -f $twoWaiting.Warmth)
-Write-Host ('one clears, one waits warmth {0,7:N1}   <- used to go dark here' -f $oneWaiting.Warmth)
-Write-Host ('both cleared          warmth {0,7:N1}' -f $noneWaiting.Warmth)
+Write-Host ('two sessions waiting  ' + (Format-Sample $twoWaiting $before))
+Write-Host ('one clears, one waits ' + (Format-Sample $oneWaiting $before) + '   <- used to go dark here')
+Write-Host ('both cleared          ' + (Format-Sample $noneWaiting $before))
 Write-Host ''
 
-Assert 'glows while two sessions wait'            (($twoWaiting.Warmth - $before.Warmth) -gt 8)
-Assert 'STAYS lit when only one of them clears'   (($oneWaiting.Warmth - $before.Warmth) -gt 8)
-Assert 'goes dark once the last one clears'       ([Math]::Abs($noneWaiting.Warmth - $before.Warmth) -lt 6)
+Assert 'glows while two sessions wait'            (Test-Lit $twoWaiting $before)
+Assert 'STAYS lit when only one of them clears'   (Test-Lit $oneWaiting $before)
+Assert 'goes dark once the last one clears'       (Test-Dark $noneWaiting $before)
+
+Write-Host ''
+Write-Host '=== two colours: answer ready is blue, blocked is orange and wins ==='
+$before = Get-EdgeSample
+New-Item -ItemType File -Path (Join-Path $sessions 'sess-done.done') -Force | Out-Null
+Start-Sleep -Seconds 2
+$doneLit = Get-EdgeSample
+New-Item -ItemType File -Path (Join-Path $sessions 'sess-blocked') -Force | Out-Null
+Start-Sleep -Seconds 2
+$bothLit = Get-EdgeSample
+Remove-Item (Join-Path $sessions 'sess-blocked') -Force
+Start-Sleep -Seconds 2
+$doneAgain = Get-EdgeSample
+Write-Host ('answer ready only     ' + (Format-Sample $doneLit $before))
+Write-Host ('plus a blocked one    ' + (Format-Sample $bothLit $before))
+Write-Host ('the block cleared     ' + (Format-Sample $doneAgain $before))
+Assert 'answer ready glows'                          (Test-Lit $doneLit $before)
+Assert 'answer ready is nearer #3D9BFF than #FF7300' (Test-Nearer $doneLit $done $blocked)
+Assert 'blocked wins: nearer #FF7300 than #3D9BFF'   (Test-Nearer $bothLit $blocked $done)
+Assert 'back to answer ready once the block clears'  (Test-Nearer $doneAgain $done $blocked)
+
+Write-Host ''
+Write-Host '=== a monitor change while answer ready is lit ==='
+# Every layout change rebuilds every strip. The rebuild must keep the colour
+# that is showing, not fall back to the blocked one.
+$owner = [IntPtr]::Zero
+$h = [IntPtr]::Zero
+while (($h = [V.W]::FindWindowEx([IntPtr]::Zero, $h, 'ClaudeGlowWnd', 'claude-glow')) -ne [IntPtr]::Zero) {
+    $wpid = 0; [V.W]::GetWindowThreadProcessId($h, [ref]$wpid) | Out-Null
+    if ($wpid -eq $p.Id) { $owner = $h; break }
+}
+Assert 'found the overlay owner window' ($owner -ne [IntPtr]::Zero)
+$rebuilds = Get-LogCount 'screens '
+[V.W]::PostMessage($owner, 0x007E, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null   # WM_DISPLAYCHANGE
+Start-Sleep -Seconds 3
+$hot = Get-EdgeSample
+Write-Host ('after WM_DISPLAYCHANGE ' + (Format-Sample $hot $before))
+Assert 'WM_DISPLAYCHANGE rebuilt the strips'           ((Get-LogCount 'screens ') -gt $rebuilds)
+Assert 'still lit after the rebuild'                   (Test-Lit $hot $before)
+Assert 'still the answer-ready colour after the rebuild' (Test-Nearer $hot $done $blocked)
+Remove-Item (Join-Path $sessions 'sess-done.done') -Force
+Start-Sleep -Seconds 2
+
+Write-Host ''
+Write-Host '=== settings.ini applies live ==='
+$before = Get-EdgeSample
+New-Item -ItemType File -Path (Join-Path $sessions 'sess-blocked') -Force | Out-Null
+Start-Sleep -Seconds 2
+$orange = Get-EdgeSample
+Set-Settings "pulse=false`r`nblockedColor=#20C060`r`n"
+Start-Sleep -Milliseconds 1500
+$reloaded = Get-EdgeSample
+Write-Host ('blocked, defaults     ' + (Format-Sample $orange $before))
+Write-Host ('blockedColor=#20C060  ' + (Format-Sample $reloaded $before))
+Assert 'lit in the default blocked colour'                   (Test-Nearer $orange $blocked $green)
+Assert 'within 1.5s the edges are nearer #20C060 than #FF7300' (Test-Nearer $reloaded $green $blocked)
+Assert 'and nearer #20C060 than #3D9BFF'                     (Test-Nearer $reloaded $green $done)
+Set-Settings "pulse=false`r`n"
+Start-Sleep -Milliseconds 1500
+
+Write-Host ''
+Write-Host '=== the breathing pulse ==='
+function Measure-Breath([double] $seconds) {
+    $vals = New-Object System.Collections.Generic.List[double]
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    while ($sw.Elapsed.TotalSeconds -lt $seconds) { $vals.Add((Get-Distance (Get-EdgeSample) $before)) }
+    $m = $vals | Measure-Object -Maximum -Minimum
+    [pscustomobject] @{ Max = $m.Maximum; Min = $m.Minimum; N = $vals.Count
+                        Swing = ($m.Maximum - $m.Minimum) / [Math]::Max(1.0, $m.Maximum) }
+}
+$animations = $false
+[V.W]::SystemParametersInfo(0x1042, 0, [ref] $animations, 0) | Out-Null   # SPI_GETCLIENTAREAANIMATION
+Set-Settings "pulse=true`r`n"
+Start-Sleep -Milliseconds 800
+$p.Refresh(); $cpu0 = $p.TotalProcessorTime
+$breathing = Measure-Breath 4.5
+$p.Refresh(); $cpuPulse = ($p.TotalProcessorTime - $cpu0).TotalMilliseconds / 4500 / [Environment]::ProcessorCount * 100
+Set-Settings "pulse=false`r`n"
+Start-Sleep -Milliseconds 1200
+$steady = Measure-Breath 4.5
+Write-Host ('pulse on   lift {0,6:N1} .. {1,6:N1}  swing {2:P0}  ({3} samples)  overlay CPU {4:N2}%' -f `
+    $breathing.Min, $breathing.Max, $breathing.Swing, $breathing.N, $cpuPulse)
+Write-Host ('pulse off  lift {0,6:N1} .. {1,6:N1}  swing {2:P0}  ({3} samples)' -f `
+    $steady.Min, $steady.Max, $steady.Swing, $steady.N)
+if ($animations) {
+    Assert 'pulse on: max - min is over 25% of max' ($breathing.Swing -gt 0.25)
+} else {
+    Write-Host '  (Windows animation effects are off here, so the pulse must hold steady)'
+    Assert 'animation effects off: no pulse' ($breathing.Swing -lt 0.05)
+}
+Assert 'pulse=false: steady, under 5% of max' ($steady.Swing -lt 0.05)
+Remove-Item (Join-Path $sessions 'sess-blocked') -Force
+Start-Sleep -Seconds 2
+
+Write-Host ''
+Write-Host '=== the preview expires by itself ==='
+# The settings window touches it on every change. A crashed window must not be
+# able to leave the screen lit.
+$preview = Join-Path $testState 'preview'
+$before = Get-EdgeSample
+[IO.File]::WriteAllText($preview, 'done')
+Start-Sleep -Milliseconds 800
+$fresh = Get-EdgeSample
+Start-Sleep -Milliseconds 3500
+$expired = Get-EdgeSample
+# Backdated before it lands, so the overlay never sees it young.
+$stale = "$preview.stale"
+[IO.File]::WriteAllText($stale, 'blocked')
+[IO.File]::SetLastWriteTimeUtc($stale, [DateTime]::UtcNow.AddSeconds(-4))
+Move-Item -LiteralPath $stale -Destination $preview -Force
+Start-Sleep -Seconds 1
+$old = Get-EdgeSample
+Write-Host ('fresh preview         ' + (Format-Sample $fresh $before))
+Write-Host ('4.3s later            ' + (Format-Sample $expired $before))
+Write-Host ('backdated 4s          ' + (Format-Sample $old $before))
+Assert 'a fresh preview lights the edges'           (Test-Lit $fresh $before)
+Assert 'a "done" preview uses the answer-ready colour' (Test-Nearer $fresh $done $blocked)
+Assert 'and goes dark by itself after ~3s'          (Test-Dark $expired $before)
+Assert 'a preview backdated 4s leaves the edges dark' (Test-Dark $old $before)
+Remove-Item -LiteralPath $preview -Force -ErrorAction SilentlyContinue
+
+Write-Host ''
+Write-Host '=== garbage in settings.ini ==='
+$errors = Get-LogCount 'ERROR'
+$rng = New-Object byte[] 512
+(New-Object Random 7).NextBytes($rng)
+[IO.File]::WriteAllBytes($ini, $rng)
+Start-Sleep -Milliseconds 700
+[IO.File]::WriteAllText($ini, '')
+Start-Sleep -Milliseconds 700
+# Bad values must keep their defaults - NaN included, which parses as a double.
+[IO.File]::WriteAllText($ini, "pulse=false`r`n[section]`r`nblockedColor=#nothex`r`n=`r`nthickness=-`r`nintensity=NaN`r`nsoundBlocked=maybe`r`n")
+Start-Sleep -Seconds 1
+$before = Get-EdgeSample
+New-Item -ItemType File -Path $flag -Force | Out-Null
+Start-Sleep -Seconds 2
+$junkLit = Get-EdgeSample
+Remove-Item $flag -Force
+$p.Refresh()
+Write-Host ('flag over a junk file ' + (Format-Sample $junkLit $before))
+Assert 'overlay alive after garbage settings' (-not $p.HasExited)
+Assert 'at most one ERROR line for it'        (((Get-LogCount 'ERROR') - $errors) -le 1)
+Assert 'bad keys keep their defaults: still glows, in #FF7300' (
+    (Test-Lit $junkLit $before) -and (Test-Nearer $junkLit $blocked $done))
+Set-Settings "pulse=false`r`n"
+Start-Sleep -Seconds 1
+
+Write-Host ''
+Write-Host '=== stays lean ==='
+$p.Refresh()
+$winforms = @($p.Modules | Where-Object { $_.ModuleName -like 'System.Windows.Forms*' })
+$ws = $p.WorkingSet64 / 1MB
+Write-Host ('working set {0:N1} MB, {1} modules' -f $ws, @($p.Modules).Count)
+Assert 'System.Windows.Forms is not loaded in overlay mode' ($winforms.Count -eq 0)
+Assert 'working set under 45 MB' ($ws -lt 45)
+
+Write-Host ''
+Write-Host '=== --ensure revives the overlay, unless stopped ==='
+$rev = Join-Path $env:TEMP "claude-glow-revive-$PID"
+$revPidFile = Join-Path $rev 'pid'
+New-Item -ItemType Directory -Path $rev -Force | Out-Null
+# Started the way glow.cmd's start does it: with inheritable stdout. Claude Code
+# waits on the hook's pipes, so an overlay that inherited them would hold the
+# hook open for its whole life.
+$psi = New-Object Diagnostics.ProcessStartInfo $overlay, "--ensure -StateDir `"$rev`""
+$psi.UseShellExecute = $false; $psi.RedirectStandardOutput = $true; $psi.CreateNoWindow = $true
+$e = [Diagnostics.Process]::Start($psi)
+$eofInTime = $e.StandardOutput.ReadToEndAsync().Wait(5000)
+$e.WaitForExit(10000) | Out-Null
+Assert '--ensure exits, with 0' ($e.HasExited -and $e.ExitCode -eq 0)
+Assert 'its stdout reaches EOF within 5s: the overlay holds no inherited pipe' $eofInTime
+$revPid = 0
+for ($i = 0; $i -lt 25 -and $revPid -eq 0; $i++) {
+    Start-Sleep -Milliseconds 200
+    if (Test-Path $revPidFile) { [int]::TryParse((Get-Content $revPidFile -Raw).Trim(), [ref] $revPid) | Out-Null }
+}
+$revProc = if ($revPid) { Get-CimInstance Win32_Process -Filter "ProcessId=$revPid" } else { $null }
+$ours = $revProc -and ([IO.Path]::GetFileName($revProc.ExecutablePath) -eq [IO.Path]::GetFileName($overlay))
+Write-Host ("revived pid {0}, parent {1}, this test {2}, --ensure {3}: {4}" -f `
+    $revPid, $(if ($revProc) { $revProc.ParentProcessId }), $PID, $e.Id, $(if ($revProc) { $revProc.CommandLine }))
+Assert 'an overlay is running on that state dir' $ours
+Assert 'its parent is neither this test nor --ensure' (
+    $ours -and $revProc.ParentProcessId -ne $PID -and $revProc.ParentProcessId -ne $e.Id)
+Assert 'it was started --revived' ($ours -and $revProc.CommandLine -match '--revived')
+if ($ours) { Stop-Process -Id $revPid -Force; Start-Sleep -Milliseconds 300 }
+
+Remove-Item $revPidFile -Force -ErrorAction SilentlyContinue
+New-Item -ItemType File -Path (Join-Path $rev 'stopped') -Force | Out-Null
+$e = Start-Process $overlay -PassThru -WindowStyle Hidden -ArgumentList '--ensure', '-StateDir', $rev
+$e.WaitForExit(10000) | Out-Null
+$r = Start-Process $overlay -PassThru -WindowStyle Hidden -ArgumentList '--revived', '-StateDir', $rev
+$rExited = $r.WaitForExit(3000)
+Start-Sleep -Seconds 3
+Assert 'with stopped present, --ensure starts no overlay' (-not (Test-Path $revPidFile))
+Assert '--revived with stopped present exits at once'    $rExited
+Assert 'and neither clears stopped'                      (Test-Path (Join-Path $rev 'stopped'))
+if (-not $rExited) { Stop-Process -Id $r.Id -Force -ErrorAction SilentlyContinue }
+if (-not $e.HasExited) { Stop-Process -Id $e.Id -Force -ErrorAction SilentlyContinue }
 
 Stop-Process -Id $p.Id -Force
 Start-Sleep -Milliseconds 300
 Remove-Item -LiteralPath $overlay -Force -ErrorAction SilentlyContinue
-Remove-Item -LiteralPath $testState -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath $testState, $rev -Recurse -Force -ErrorAction SilentlyContinue
 $stderr = if (Test-Path $err) { (Get-Content $err -Raw) } else { '' }
 Assert 'no stderr output' ([string]::IsNullOrWhiteSpace($stderr))
 if (-not [string]::IsNullOrWhiteSpace($stderr)) { Write-Host $stderr }
