@@ -8,7 +8,7 @@
   sessions, the real install or Claude Code's own files. Needs a desktop.
 #>
 $ErrorActionPreference = 'Stop'
-$here = Split-Path -Parent $MyInvocation.MyCommand.Path
+$here = Join-Path (Split-Path -Parent $PSScriptRoot) 'src'
 Add-Type -Path (Join-Path $here 'GlowShared.cs'), (Join-Path $here 'GlowJump.cs') -ReferencedAssemblies System.Drawing
 Add-Type @'
 using System; using System.Text; using System.Runtime.InteropServices;
@@ -49,7 +49,7 @@ try {
     Write-Host 'a CLI session in a console'
     # Through the real exe: a console process (this test) cannot attach to a
     # second console, while Glow.exe - like the overlay and the window - has none.
-    . (Join-Path $here 'hooks-lib.ps1')
+    . (Join-Path (Split-Path -Parent $PSScriptRoot) 'scripts\hooks-lib.ps1')
     $exe = Build-GlowExe -SourcePath (Join-Path $here 'Glow.cs') -OutputPath (Join-Path $env:TEMP "$tag.exe")
     $prof = Join-Path $env:TEMP "$tag-profile"
     New-Item -ItemType Directory -Path (Join-Path $prof '.claude\sessions') -Force | Out-Null

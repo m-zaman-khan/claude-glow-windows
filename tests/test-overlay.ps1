@@ -39,8 +39,8 @@ Add-Type -Namespace V -Name W -MemberDefinition @'
 Add-Type -AssemblyName System.Windows.Forms
 
 # Build and test the binary that actually ships.
-. (Join-Path $PSScriptRoot 'hooks-lib.ps1')
-$overlay = Build-GlowExe -SourcePath (Join-Path $PSScriptRoot 'Glow.cs') `
+. (Join-Path (Split-Path -Parent $PSScriptRoot) 'scripts\hooks-lib.ps1')
+$overlay = Build-GlowExe -SourcePath (Join-Path (Split-Path -Parent $PSScriptRoot) 'src\Glow.cs') `
                          -OutputPath (Join-Path $env:TEMP "claude-glow-test-$PID.exe")
 if (-not $overlay) { Write-Host 'FAIL could not compile Glow.cs' -ForegroundColor Red; exit 1 }
 Write-Host "overlay under test: $overlay"

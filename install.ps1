@@ -42,7 +42,7 @@ $ErrorActionPreference = 'Stop'
 # beside it. Piped in with `irm ... | iex` there is no file and no sources, so
 # fetch the repo first and hand over to the copy on disk.
 $root = if ($PSCommandPath) { Split-Path -Parent $PSCommandPath } else { $null }
-if (-not $root -or -not (Test-Path -LiteralPath (Join-Path $root 'Glow.cs'))) {
+if (-not $root -or -not (Test-Path -LiteralPath (Join-Path $root 'src\Glow.cs'))) {
     if ($Repo -like 'OWNER/*') {
         throw 'No repository is configured in this copy. Clone the repo and run install.ps1 from it, or pass -Repo <owner>/<name>.'
     }
@@ -74,9 +74,9 @@ if (-not $root -or -not (Test-Path -LiteralPath (Join-Path $root 'Glow.cs'))) {
     return
 }
 
-. (Join-Path $root 'hooks-lib.ps1')
+. (Join-Path $root 'scripts\hooks-lib.ps1')
 
-$glowSource   = Join-Path $root 'Glow.cs'
+$glowSource   = Join-Path $root 'src\Glow.cs'
 $stateDir     = Join-Path $env:LOCALAPPDATA 'claude-glow'
 $glowExe      = Join-Path $stateDir 'Glow.exe'
 $flagPath     = Join-Path $stateDir 'glow'
@@ -87,7 +87,7 @@ $startMenuPath = Join-Path ([Environment]::GetFolderPath('Programs')) 'Claude Co
 $description  = 'Screen-edge glow when Claude Code needs you'
 
 if (-not (Test-Path -LiteralPath $glowSource)) {
-    throw "Glow.cs not found next to install.ps1 (looked in $root)."
+    throw "src\Glow.cs not found beside install.ps1 (looked in $root)."
 }
 
 New-Item -ItemType Directory -Path $stateDir -Force | Out-Null

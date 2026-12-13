@@ -100,7 +100,7 @@ That downloads the sources to `%LOCALAPPDATA%\claude-glow\app`, compiles
 `Glow.exe` into `%LOCALAPPDATA%\claude-glow`, and wires the hooks. No admin
 rights, no execution-policy change (piped script blocks aren't subject to it),
 and nothing prebuilt is downloaded — the only binary on your machine is the one
-compiled from the C# you can read in this repo: `Glow.cs` (the overlay),
+compiled from the C# you can read in `src/`: `Glow.cs` (the overlay),
 `GlowSettings.cs` (the settings window), `GlowShared.cs` (what the two
 share), `GlowJump.cs` (going to a session) and `GlowToast.cs` (toasts). Even
 its icon is drawn at build time.
@@ -668,15 +668,30 @@ arguments.
 
 Keys and flags are case-insensitive, and take `-`, `--` or `/`.
 
+## Project layout
+
+```
+src/        the C# that compiles into Glow.exe
+  Glow.cs           the overlay: edge strips, tray icon and menu, timers
+  GlowSettings.cs   the settings window (Glow.exe --settings)
+  GlowShared.cs     what the overlay and the window agree on: settings, state files, sessions
+  GlowJump.cs       bringing a session's window to the front
+  GlowToast.cs      Windows toast notifications
+scripts/    hooks-lib.ps1: building the exe, the hook launchers, settings.json surgery, registration
+tests/      one PowerShell script per area, no framework
+install.ps1, uninstall.ps1   at the root, so the one-line install can fetch install.ps1 directly
+```
+
 ## Tests
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File test-shared.ps1    # settings, markers, pause, instance identity
-powershell -ExecutionPolicy Bypass -File test-hooks.ps1     # settings.json merge/unmerge, launchers, self-heal
-powershell -ExecutionPolicy Bypass -File test-overlay.ps1   # window geometry, real pixels, per-kind glow, tray menu, --uri
-powershell -ExecutionPolicy Bypass -File test-grace.ps1     # when the glow, sound and toasts are allowed to appear
-powershell -ExecutionPolicy Bypass -File test-settings.ps1  # the settings window
-powershell -ExecutionPolicy Bypass -File test-e2e.ps1       # against a real `claude -p` session
+powershell -ExecutionPolicy Bypass -File tests\test-shared.ps1    # settings, markers, pause, instance identity
+powershell -ExecutionPolicy Bypass -File tests\test-hooks.ps1     # settings.json merge/unmerge, launchers, self-heal
+powershell -ExecutionPolicy Bypass -File tests\test-overlay.ps1   # window geometry, real pixels, per-kind glow, tray menu, --uri
+powershell -ExecutionPolicy Bypass -File tests\test-grace.ps1     # when the glow, sound and toasts are allowed to appear
+powershell -ExecutionPolicy Bypass -File tests\test-settings.ps1  # the settings window
+powershell -ExecutionPolicy Bypass -File tests\test-jump.ps1      # finding and raising a session's window
+powershell -ExecutionPolicy Bypass -File tests\test-e2e.ps1       # against a real `claude -p` session
 ```
 
 `test-shared.ps1` checks the contract the overlay, the settings window and the

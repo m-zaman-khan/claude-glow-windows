@@ -25,10 +25,10 @@ jobs:
         run: $PSVersionTable | Format-List | Out-String | Write-Host
       - name: Hook merge and unmerge
         shell: ${{ matrix.shell }}
-        run: .\test-hooks.ps1
+        run: .\tests\test-hooks.ps1
       - name: Shared contract (settings, markers, identity)
         shell: ${{ matrix.shell }}
-        run: .\test-shared.ps1
+        run: .\tests\test-shared.ps1
 
   overlay:
     # Creates real windows and reads pixels back, so it needs a desktop.
@@ -41,16 +41,16 @@ jobs:
       - uses: actions/checkout@v4
       - name: Window geometry per monitor
         shell: powershell
-        run: .\test-overlay.ps1
+        run: .\tests\test-overlay.ps1
       - name: When the glow is allowed to appear
         shell: powershell
-        run: .\test-grace.ps1
+        run: .\tests\test-grace.ps1
       - name: Settings window launches, single instance, idle CPU
         shell: powershell
-        run: .\test-settings.ps1
+        run: .\tests\test-settings.ps1
       - name: Window jump finds and raises a session's window
         shell: powershell
-        run: .\test-jump.ps1
+        run: .\tests\test-jump.ps1
       - name: Overlay log
         if: always()
         shell: powershell

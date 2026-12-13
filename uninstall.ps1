@@ -12,7 +12,7 @@ param()
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
-. (Join-Path $root 'hooks-lib.ps1')
+. (Join-Path $root 'scripts\hooks-lib.ps1')
 
 $stateDir     = Join-Path $env:LOCALAPPDATA 'claude-glow'
 $settingsPaths = @(Get-GlowSettingsPath)

@@ -42,8 +42,8 @@ $started = New-Object System.Collections.ArrayList
 
 try {
     # ---------------------------------------------------------------- build
-    . (Join-Path $PSScriptRoot 'hooks-lib.ps1')
-    $exe = Build-GlowExe -SourcePath (Join-Path $PSScriptRoot 'Glow.cs') -OutputPath (Join-Path $tmp 'Glow.exe')
+    . (Join-Path (Split-Path -Parent $PSScriptRoot) 'scripts\hooks-lib.ps1')
+    $exe = Build-GlowExe -SourcePath (Join-Path (Split-Path -Parent $PSScriptRoot) 'src\Glow.cs') -OutputPath (Join-Path $tmp 'Glow.exe')
     $argLine = "--settings -StateDir `"$sd`""
     if (-not $exe) { Write-Host 'FAIL could not compile the settings window' -ForegroundColor Red; exit 1 }
     Write-Host "window under test: $exe $argLine"

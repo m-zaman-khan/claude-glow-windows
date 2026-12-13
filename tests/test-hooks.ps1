@@ -8,7 +8,7 @@
 #>
 #Requires -Version 5.1
 $ErrorActionPreference = 'Stop'
-. (Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) 'hooks-lib.ps1')
+. (Join-Path (Split-Path -Parent $PSScriptRoot) 'scripts\hooks-lib.ps1')
 
 $launcher = 'C:\Users\test user\AppData\Local\claude-glow\glow.cmd'
 $fails = 0
@@ -417,7 +417,7 @@ $decoyDir = Join-Path $heal 'decoy'
 Remove-Item $heal -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Path $decoyDir -Force | Out-Null
 $H        = Write-GlowLauncher -StateDir $heal
-$healExe  = Build-GlowExe -SourcePath (Join-Path $PSScriptRoot 'Glow.cs') -OutputPath (Join-Path $heal 'Glow.exe')
+$healExe  = Build-GlowExe -SourcePath (Join-Path (Split-Path -Parent $PSScriptRoot) 'src\Glow.cs') -OutputPath (Join-Path $heal 'Glow.exe')
 $decoyExe = Join-Path $decoyDir 'Glow.exe'
 if (-not $healExe) { Write-Host '  FAIL could not compile Glow.cs' -ForegroundColor Red; exit 1 }
 Copy-Item -LiteralPath $healExe -Destination $decoyExe
@@ -596,7 +596,7 @@ function Get-ParamDefault {
     @((Get-Command $Command).ScriptBlock.Ast.Body.ParamBlock.Parameters |
         Where-Object { $_.Name.VariablePath.UserPath -eq $Name })[0].DefaultValue.Value
 }
-$toastCs = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'GlowToast.cs') -Raw
+$toastCs = Get-Content -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) 'src\GlowToast.cs') -Raw
 $csAppId  = [regex]::Match($toastCs, 'DefaultAppId\s*=\s*"([^"]+)"').Groups[1].Value
 $csScheme = [regex]::Match($toastCs, 'Scheme\s*=\s*"([^"]+)"').Groups[1].Value
 foreach ($cmd in 'Register-GlowToastApp', 'Unregister-GlowToastApp') {

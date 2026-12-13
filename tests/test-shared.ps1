@@ -5,7 +5,7 @@
   for settings, paths, markers, pause, preview and instance identity.
 #>
 $ErrorActionPreference = 'Stop'
-$here = Split-Path -Parent $MyInvocation.MyCommand.Path
+$here = Join-Path (Split-Path -Parent $PSScriptRoot) 'src'
 $refs = if ($PSVersionTable.PSEdition -eq 'Core') {
     @('System.Drawing.Primitives', 'System.Drawing.Common', 'System.Collections', 'System.Threading',
       'System.Diagnostics.Process', 'System.Runtime.InteropServices', 'System.ComponentModel.Primitives',

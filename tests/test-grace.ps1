@@ -11,7 +11,7 @@
 #>
 #Requires -Version 5.1
 $ErrorActionPreference = 'Stop'
-. (Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) 'hooks-lib.ps1')
+. (Join-Path (Split-Path -Parent $PSScriptRoot) 'scripts\hooks-lib.ps1')
 
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 Add-Type -Namespace G -Name W -MemberDefinition @'
@@ -62,7 +62,7 @@ function Test-Dark { (Get-Lift) -lt 10 }
 function Get-LogCount([string] $text) {
     @(Select-String -LiteralPath $log -Pattern $text -SimpleMatch -ErrorAction SilentlyContinue).Count }
 
-$exe = Build-GlowExe -SourcePath (Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) 'Glow.cs') `
+$exe = Build-GlowExe -SourcePath (Join-Path (Split-Path -Parent $PSScriptRoot) 'src\Glow.cs') `
                      -OutputPath (Join-Path $env:TEMP "claude-glow-grace-$PID.exe")
 if (-not $exe) { Write-Host 'FAIL could not compile Glow.cs' -ForegroundColor Red; exit 1 }
 
