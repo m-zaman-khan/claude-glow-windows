@@ -13,6 +13,7 @@ using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 
 public static class GlowArgs
@@ -235,7 +236,7 @@ public sealed class WaitingSession
     public string Key;        // session key: the file name, minus ".done"
     public WaitKind Kind;
     public string Project;    // first line of the marker (CLAUDE_PROJECT_DIR), may be ""
-    public string Name;       // the project's folder name, or the key's first 8 chars
+    public string Name;       // Claude's session name, else the project's folder name, else the key's first 8 chars
     public TimeSpan Age;      // how long it has been waiting
     public bool Visible;      // waited out the grace, so it is worth lighting the screen
 }
@@ -253,8 +254,16 @@ public static class GlowState
 
     // ------------------------------------------------------------ sessions
     // Every blocked marker, and every finished one still inside grace + TTL.
-    // Blocked first, then longest waiting first.
+    // Blocked first, then longest waiting first. Reads Claude Code's session
+    // index for the names, once, and only when something is waiting.
     public static List<WaitingSession> ListSessions(string sd, GlowConfig cfg, DateTime utcNow)
+    {
+        return ListSessions(sd, cfg, utcNow, null);
+    }
+
+    // The same, naming sessions from an index the caller already holds. The
+    // overlay polls every 150 ms and refreshes its index every few seconds.
+    public static List<WaitingSession> ListSessions(string sd, GlowConfig cfg, DateTime utcNow, Dictionary<string, ClaudeSessionInfo> claude)
     {
         List<WaitingSession> list = new List<WaitingSession>();
         string[] files;
@@ -276,6 +285,13 @@ public static class GlowState
             s.Age = age;
             s.Visible = age.TotalMilliseconds >= cfg.GraceMs;
             list.Add(s);
+        }
+        if (list.Count > 0) {
+            if (claude == null) claude = ClaudeSessions.Load();
+            foreach (WaitingSession s in list) {
+                ClaudeSessionInfo info;
+                if (claude.TryGetValue(s.Key, out info) && !string.IsNullOrEmpty(info.Name)) s.Name = info.Name;
+            }
         }
         list.Sort(delegate (WaitingSession a, WaitingSession b) {
             int k = b.Kind.CompareTo(a.Kind);
@@ -300,6 +316,46 @@ public static class GlowState
             }
         } catch { }
         return n;
+    }
+
+    // You were away - locked, or no input for a while - so finished turns that
+    // glowed meanwhile went unseen. Re-dates each spent one to now minus the
+    // grace, so it glows for one TTL and then expires as normal. Blocked markers
+    // never expire, so they need nothing. Returns how many.
+    public static int ReshowSpent(string sd, GlowConfig cfg, DateTime utcNow)
+    {
+        int n = 0;
+        try {
+            foreach (string f in Directory.GetFiles(GlowPaths.Sessions(sd), "*.done")) {
+                try {
+                    if ((utcNow - System.IO.File.GetLastWriteTimeUtc(f)).TotalMilliseconds >= cfg.GraceMs + cfg.DoneTtlMs) {
+                        System.IO.File.SetLastWriteTimeUtc(f, utcNow.AddMilliseconds(-cfg.GraceMs));
+                        n++;
+                    }
+                } catch { }
+            }
+        } catch { }
+        return n;
+    }
+
+    // Blocks held by sessions that were killed outright, so no SessionEnd ran:
+    // their Claude Code process is gone. Only known-dead sessions; one with no
+    // session file (WSL, an older version, the desktop app) is kept. Finished
+    // turns are left to expire by themselves - with claude -p the process ends
+    // the instant the turn does, and that answer must still show. Returns the
+    // ones it deleted.
+    public static List<WaitingSession> SweepDead(List<WaitingSession> list, Dictionary<string, ClaudeSessionInfo> claude)
+    {
+        List<WaitingSession> swept = new List<WaitingSession>();
+        if (claude == null) return swept;
+        foreach (WaitingSession s in list) {
+            ClaudeSessionInfo info;
+            if (s.Kind != WaitKind.Blocked || !claude.TryGetValue(s.Key, out info)) continue;
+            if (ClaudeSessions.IsAlive(info) != false) continue;
+            TryDelete(s.File);
+            swept.Add(s);
+        }
+        return swept;
     }
 
     public static void Dismiss(string sd, string key)
@@ -332,12 +388,7 @@ public static class GlowState
     static string ReadFirstLine(string path)
     {
         try {
-            byte[] buf;
-            using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) {
-                buf = new byte[Math.Min(4096, (int)fs.Length)];
-                int read = 0;
-                while (read < buf.Length) { int r = fs.Read(buf, read, buf.Length - read); if (r <= 0) break; read += r; }
-            }
+            byte[] buf = ReadShared(path, 4096);
             string text;
             try { text = new UTF8Encoding(false, true).GetString(buf); }
             catch (DecoderFallbackException) { text = Encoding.GetEncoding(CultureInfo.CurrentCulture.TextInfo.OEMCodePage).GetString(buf); }
@@ -345,6 +396,35 @@ public static class GlowState
             return (nl >= 0 ? text.Substring(0, nl) : text).Trim().TrimStart('\uFEFF');
         } catch { return ""; }
     }
+
+    // Opened sharing everything, so a writer - a hook, or Claude Code replacing
+    // its own session file - is never refused because we were mid-read.
+    internal static byte[] ReadShared(string path, int max)
+    {
+        using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) {
+            byte[] buf = new byte[Math.Min(max, (int)fs.Length)];
+            int read = 0;
+            while (read < buf.Length) { int r = fs.Read(buf, read, buf.Length - read); if (r <= 0) break; read += r; }
+            if (read < buf.Length) Array.Resize(ref buf, read);
+            return buf;
+        }
+    }
+
+    // ---------------------------------------------------------------- sound
+    // SHQueryUserNotificationState: 5 is QUNS_ACCEPTS_NOTIFICATIONS. Anything
+    // else - presentation mode, a full-screen app, quiet hours, a locked screen -
+    // holds the sound. How Windows 11's Do Not Disturb maps onto this is best
+    // effort. A failed call reads as accepting: a broken shell must not mute a
+    // sound you asked for.
+    [DllImport("shell32.dll")] static extern int SHQueryUserNotificationState(out int state);
+
+    public static bool DoNotDisturb()
+    {
+        int state;
+        try { return SHQueryUserNotificationState(out state) == 0 && DoNotDisturb(state); } catch { return false; }
+    }
+
+    public static bool DoNotDisturb(int state) { return state != 5; }
 
     // ---------------------------------------------------------------- pause
     // When the pause ends, or null if not paused. Unreadable counts as not paused.
@@ -463,4 +543,150 @@ public static class GlowState
     }
 
     static void TryDelete(string path) { try { System.IO.File.Delete(path); } catch { } }
+}
+
+// One record from Claude Code's session registry, <configdir>\sessions\<pid>.json.
+// The format is undocumented, so this reads only the few fields it needs, and
+// anything it cannot read counts as unknown.
+public sealed class ClaudeSessionInfo
+{
+    public string SessionId;
+    public int Pid;           // 0 when unusable here, e.g. a WSL pid
+    public long ProcStart;    // the process's creation time as a UTC FILETIME; 0 if unknown
+    public string Name;       // Claude's name for the session, may be ""
+}
+
+public static class ClaudeSessions
+{
+    const int PROCESS_QUERY_LIMITED_INFORMATION = 0x1000, ERROR_INVALID_PARAMETER = 87, STILL_ACTIVE = 259;
+    [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(int access, bool inherit, int pid);
+    [DllImport("kernel32.dll")] static extern bool GetExitCodeProcess(IntPtr h, out int code);
+    [DllImport("kernel32.dll")] static extern bool GetProcessTimes(IntPtr h, out long created, out long exited, out long kernel, out long user);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+
+    static readonly Regex SessionIdRx = new Regex("\"sessionId\"\\s*:\\s*\"([^\"\\\\]+)\"");
+    static readonly Regex PidRx       = new Regex("\"pid\"\\s*:\\s*(\\d+)");
+    static readonly Regex ProcStartRx = new Regex("\"procStart\"\\s*:\\s*\"?(\\d+)");
+    static readonly Regex PidDomainRx = new Regex("\"pidDomain\"\\s*:\\s*\"([^\"]*)\"");
+    static readonly Regex NameRx      = new Regex("\"name\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"");
+
+    // Every session in every config dir, keyed by session id - which is what the
+    // hooks name their markers after.
+    public static Dictionary<string, ClaudeSessionInfo> Load() { return Load(GlowHealth.ConfigDirs()); }
+
+    public static Dictionary<string, ClaudeSessionInfo> Load(IEnumerable<string> configDirs)
+    {
+        Dictionary<string, ClaudeSessionInfo> index = new Dictionary<string, ClaudeSessionInfo>(StringComparer.OrdinalIgnoreCase);
+        foreach (string dir in configDirs) {
+            string[] files;
+            try { files = Directory.GetFiles(Path.Combine(dir, "sessions"), "*.json"); } catch { continue; }
+            foreach (string f in files) {
+                ClaudeSessionInfo s;
+                try { s = Parse(Encoding.UTF8.GetString(GlowState.ReadShared(f, 65536))); } catch { continue; }
+                if (s == null) continue;
+                // A resumed session can leave its old process's record behind;
+                // the newest process is the one that counts.
+                ClaudeSessionInfo had;
+                if (index.TryGetValue(s.SessionId, out had) && had.ProcStart > s.ProcStart) continue;
+                index[s.SessionId] = s;
+            }
+        }
+        return index;
+    }
+
+    // Null for anything without a session id - peer-token files, a half-written record.
+    public static ClaudeSessionInfo Parse(string json)
+    {
+        Match id = SessionIdRx.Match(json ?? "");
+        if (!id.Success) return null;
+        ClaudeSessionInfo s = new ClaudeSessionInfo();
+        s.SessionId = id.Groups[1].Value;
+        s.Name = "";
+        Match m = PidRx.Match(json);
+        int pid;
+        if (m.Success && int.TryParse(m.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out pid)) s.Pid = pid;
+        // Only a Windows pid means anything to OpenProcess here.
+        m = PidDomainRx.Match(json);
+        if (m.Success && !m.Groups[1].Value.StartsWith("win32:", StringComparison.OrdinalIgnoreCase)) s.Pid = 0;
+        // Verified against live sessions: procStart is the process's creation time
+        // as a UTC FILETIME, to the tick. Anything outside 1970..now is some other
+        // encoding, so the reuse check is skipped rather than guessed at.
+        m = ProcStartRx.Match(json);
+        long ps;
+        if (m.Success && long.TryParse(m.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out ps)
+            && ps > 116444736000000000L && ps < DateTime.UtcNow.AddDays(1).ToFileTimeUtc()) s.ProcStart = ps;
+        m = NameRx.Match(json);
+        if (m.Success) { try { s.Name = Regex.Unescape(m.Groups[1].Value).Trim(); } catch { s.Name = m.Groups[1].Value; } }
+        return s;
+    }
+
+    // False if the session's process is gone, or its pid now belongs to a
+    // process started at another time. True if it is running. Null if this
+    // cannot tell, which callers must treat as alive.
+    public static bool? IsAlive(ClaudeSessionInfo s)
+    {
+        if (s == null || s.Pid <= 0) return null;
+        IntPtr h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, s.Pid);
+        // Invalid parameter is "no such process"; access denied means it exists.
+        if (h == IntPtr.Zero) return Marshal.GetLastWin32Error() == ERROR_INVALID_PARAMETER ? (bool?)false : null;
+        try {
+            int code;
+            if (GetExitCodeProcess(h, out code) && code != STILL_ACTIVE) return false;
+            long created, exited, kernel, user;
+            if (s.ProcStart == 0 || !GetProcessTimes(h, out created, out exited, out kernel, out user)) return true;
+            return Math.Abs(created - s.ProcStart) < 10000000L;   // within a second
+        } finally { CloseHandle(h); }
+    }
+}
+
+// What the settings window's health line reports: which Claude config folders
+// carry the hooks, and when a hook last ran.
+public static class GlowHealth
+{
+    // The same folders the installer wires (Get-GlowSettingsPath): .claude,
+    // CLAUDE_CONFIG_DIR if set, and each .claude-* holding a settings.json. Read
+    // from the environment, as Claude Code does, so a test can point it elsewhere.
+    public static List<string> ConfigDirs()
+    {
+        return ConfigDirs(Environment.GetEnvironmentVariable("USERPROFILE"), Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR"));
+    }
+
+    public static List<string> ConfigDirs(string userProfile, string claudeConfigDir)
+    {
+        List<string> dirs = new List<string>();
+        if (!string.IsNullOrEmpty(userProfile)) Add(dirs, Path.Combine(userProfile, ".claude"));
+        if (!string.IsNullOrEmpty(claudeConfigDir) && claudeConfigDir.Trim().Length > 0) Add(dirs, claudeConfigDir.Trim());
+        if (!string.IsNullOrEmpty(userProfile)) {
+            try {
+                foreach (string d in Directory.GetDirectories(userProfile, ".claude-*"))
+                    if (File.Exists(Path.Combine(d, "settings.json"))) Add(dirs, d);
+            } catch { }
+        }
+        return dirs;
+    }
+
+    static void Add(List<string> dirs, string dir)
+    {
+        string d = dir.TrimEnd('\\', '/');
+        foreach (string have in dirs) if (string.Equals(have, d, StringComparison.OrdinalIgnoreCase)) return;
+        dirs.Add(d);
+    }
+
+    // Wired when its settings.json mentions claude-glow, the rule Test-GlowHook uses.
+    public static bool IsWired(string configDir)
+    {
+        try {
+            string p = Path.Combine(configDir, "settings.json");
+            return File.Exists(p) && Encoding.UTF8.GetString(GlowState.ReadShared(p, 1 << 22)).IndexOf("claude-glow", StringComparison.OrdinalIgnoreCase) >= 0;
+        } catch { return false; }
+    }
+
+    // When a hook last ran: glow.cmd and glow.sh touch "heartbeat" on every action.
+    public static DateTime? LastSignal(string sd)
+    {
+        try {
+            string p = Path.Combine(sd, "heartbeat");
+            return File.Exists(p) ? (DateTime?)File.GetLastWriteTimeUtc(p) : null;
+        } catch { return null; }
+    }
 }

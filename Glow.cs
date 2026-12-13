@@ -59,6 +59,7 @@ static class Glow
     [StructLayout(LayoutKind.Sequential)] struct BLENDFUNCTION { public byte Op, Flags, Alpha, Format; }
     [StructLayout(LayoutKind.Sequential)] struct RECT { public int L, T, R, B; }
     [StructLayout(LayoutKind.Sequential)] struct MSG { public IntPtr hwnd; public uint message; public IntPtr wParam, lParam; public uint time; public POINT pt; }
+    [StructLayout(LayoutKind.Sequential)] struct LASTINPUTINFO { public uint cbSize, dwTime; }
 
     [StructLayout(LayoutKind.Sequential)]
     struct WNDCLASSEX {
@@ -117,6 +118,9 @@ static class Glow
     [DllImport("shcore.dll")] static extern int GetDpiForMonitor(IntPtr hmon, int type, out uint dx, out uint dy);
     [DllImport("kernel32.dll")] static extern IntPtr GetModuleHandle(string n);
     [DllImport("winmm.dll", CharSet = CharSet.Unicode)] static extern bool PlaySound(string sound, IntPtr mod, uint flags);
+    [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LASTINPUTINFO i);
+    [DllImport("wtsapi32.dll")] static extern bool WTSRegisterSessionNotification(IntPtr h, int flags);
+    [DllImport("wtsapi32.dll")] static extern bool WTSUnRegisterSessionNotification(IntPtr h);
 
     const int WS_EX_LAYERED = 0x80000, WS_EX_TRANSPARENT = 0x20, WS_EX_TOOLWINDOW = 0x80,
               WS_EX_NOACTIVATE = 0x8000000, WS_EX_TOPMOST = 0x8;
@@ -127,7 +131,8 @@ static class Glow
     const int ULW_ALPHA = 2;
     const uint WM_DESTROY = 0x0002, WM_TIMER = 0x0113, WM_COMMAND = 0x0111,
                WM_DISPLAYCHANGE = 0x007E, WM_RBUTTONUP = 0x0205, WM_LBUTTONUP = 0x0202,
-               WM_TRAY = 0x8000, WM_NULL = 0x0000;
+               WM_TRAY = 0x8000, WM_NULL = 0x0000, WM_WTSSESSION_CHANGE = 0x02B1;
+    const int WTS_SESSION_LOCK = 7, WTS_SESSION_UNLOCK = 8;
     const uint MF_STRING = 0, MF_SEPARATOR = 0x800;
     const uint TPM_RIGHTBUTTON = 0x0002;
     const uint NIM_ADD = 0, NIM_MODIFY = 1, NIM_DELETE = 2;
@@ -170,6 +175,15 @@ static class Glow
     static string _lastError = "";
     static int _errorRepeat;
     static Mutex _mutex;                           // must outlive Main; a local is collectable
+    // Away: the workstation is locked, or there has been no input for this long.
+    // -AwayTestMs overrides it, for the tests only.
+    static uint _awayMs = 120000;
+    static bool _locked, _away;
+    // Claude Code's own session index: names for the waiting list, and which
+    // sessions have died. Re-read every few seconds while anything is waiting.
+    static Dictionary<string, ClaudeSessionInfo> _claude = new Dictionary<string, ClaudeSessionInfo>();
+    static int _claudeAt;
+    static bool _claudeStale = true;
 
     // ------------------------------------------------------------- strip
     sealed class Strip
@@ -261,6 +275,8 @@ static class Glow
 
         _argv = argv;
         _cfg = LoadConfig();
+        uint awayMs;
+        if (uint.TryParse(GlowArgs.Value(argv, "awaytestms"), NumberStyles.None, CultureInfo.InvariantCulture, out awayMs)) _awayMs = awayMs;
         Directory.CreateDirectory(GlowPaths.Sessions(_sd));
         try { File.WriteAllText(GlowPaths.Pid(_sd), Process.GetCurrentProcess().Id.ToString(CultureInfo.InvariantCulture)); } catch { }
 
@@ -290,6 +306,10 @@ static class Glow
         _owner = CreateWindowEx(0, GlowState.OwnerClass, GlowState.OwnerTitle, 0, 0, 0, 0, 0,
                                 IntPtr.Zero, IntPtr.Zero, wc.hInstance, IntPtr.Zero);
 
+        // Lock and unlock arrive as WM_WTSSESSION_CHANGE. Without them a lock
+        // still counts as away, once the idle time passes.
+        bool wts = WTSRegisterSessionNotification(_owner, 0);   // NOTIFY_FOR_THIS_SESSION
+
         SyncStrips(true);
         AddTrayIcon();
         SetTimer(_owner, ID_POLL, (uint)_cfg.PollMs, IntPtr.Zero);
@@ -300,6 +320,7 @@ static class Glow
             DispatchMessage(ref msg);
         }
 
+        if (wts) WTSUnRegisterSessionNotification(_owner);
         RemoveTrayIcon();
         foreach (Strip s in _strips) s.Dispose();
         Log("stop");
@@ -345,6 +366,9 @@ static class Glow
         try {
             ProcessStartInfo psi = new ProcessStartInfo(exe, args);
             psi.UseShellExecute = true;
+            // Not the hook's directory - your project - which the overlay would
+            // otherwise hold open against rename or delete for its whole life.
+            psi.WorkingDirectory = Path.GetDirectoryName(exe);
             Process.Start(psi);
         } catch (Exception ex) { Log("ERROR   ensure fallback: " + ex.Message); }
         return 0;
@@ -674,8 +698,49 @@ static class Glow
         int t = Environment.TickCount;
         if (unchecked(t - _soundAt) < 2000) return;
         _soundAt = t;
+        // Presentation mode, a full-screen app, quiet hours: the glow still
+        // shows, the sound holds.
+        if (GlowState.DoNotDisturb()) { Log("sound   skipped (do not disturb)"); return; }
         PlaySound("Notification.Default", IntPtr.Zero, SND_ALIAS | SND_ASYNC);
         Log("sound   " + KindName(fresh));
+    }
+
+    // ---------------------------------------------------------- presence
+    // A finished turn glows for a few seconds, and if you are not there to see
+    // it, it is gone. So while you are away its marker is kept, and when you come
+    // back every one kept is re-dated to glow once more. Blocks never expire.
+    static void Presence(DateTime now)
+    {
+        LASTINPUTINFO li = new LASTINPUTINFO();
+        li.cbSize = (uint)Marshal.SizeOf(typeof(LASTINPUTINFO));
+        bool idle = GetLastInputInfo(ref li) && unchecked((uint)Environment.TickCount - li.dwTime) >= _awayMs;
+        bool away = _locked || idle;
+        if (_away && !away) {
+            int n = GlowState.ReshowSpent(_sd, _cfg, now);
+            if (n > 0) Log(string.Format(CultureInfo.InvariantCulture, "back    re-showing {0} finished turn(s)", n));
+        }
+        _away = away;
+        if (!away) GlowState.SweepSpent(_sd, _cfg, now);
+    }
+
+    // ---------------------------------------------------------- sessions
+    // While anything waits, re-reads Claude Code's session index every ~5 s -
+    // at once when something starts waiting - and drops blocks whose session was
+    // killed outright, so never ran SessionEnd. Not every tick: it reads a few
+    // small files and opens a process handle per block. True when it re-read,
+    // so the caller lists again with the fresh names.
+    static bool CheckSessions(List<WaitingSession> list)
+    {
+        if (list.Count == 0) { _claudeStale = true; return false; }
+        if (!_claudeStale && unchecked(Environment.TickCount - _claudeAt) < 5000) return false;
+        _claude = ClaudeSessions.Load();
+        _claudeAt = Environment.TickCount;
+        _claudeStale = false;
+        foreach (WaitingSession s in GlowState.SweepDead(list, _claude)) {
+            string name = _claude[s.Key].Name;
+            Log("swept   " + (name.Length > 0 ? name : s.Name) + " (session ended without SessionEnd)");
+        }
+        return true;
     }
 
     // -------------------------------------------------------------- tick
@@ -698,8 +763,9 @@ static class Glow
             // are one process - so a glow can only be cleared by that session
             // getting a prompt, or by you dismissing it.
             DateTime now = DateTime.UtcNow;
-            GlowState.SweepSpent(_sd, _cfg, now);
-            List<WaitingSession> list = GlowState.ListSessions(_sd, _cfg, now);
+            Presence(now);
+            List<WaitingSession> list = GlowState.ListSessions(_sd, _cfg, now, _claude);
+            if (CheckSessions(list)) list = GlowState.ListSessions(_sd, _cfg, now, _claude);
             bool paused = CheckPause(now);
             Sound(list, paused);
             UpdateTip(list.Count);
@@ -789,7 +855,7 @@ static class Glow
         AppendMenu(menu, MF_STRING, CMD_SETTINGS, "Settings…");
         // One row per waiting session; clicking one dismisses just that one.
         _menuKeys.Clear();
-        foreach (WaitingSession s in GlowState.ListSessions(_sd, _cfg, now)) {
+        foreach (WaitingSession s in GlowState.ListSessions(_sd, _cfg, now, _claude)) {
             AppendMenu(menu, MF_STRING, CMD_ROW + (uint)_menuKeys.Count,
                 s.Name.Replace("&", "&&") + " · " + KindName(s.Kind) + " " + Ago(s.Age));
             _menuKeys.Add(s.Key);
@@ -828,7 +894,9 @@ static class Glow
                 GlowState.DismissAll(_sd);
                 break;
             case CMD_TEST:
-                try { File.WriteAllText(GlowPaths.Flag(_sd), ""); } catch { }
+                // A preview, as the settings window's Show on screen: it shows
+                // even while paused, and expires by itself after ~3 s.
+                try { GlowState.TouchPreview(_sd, WaitKind.Blocked); } catch { }
                 break;
             case CMD_PAUSE:
                 // The next tick sees the file and logs the change.
@@ -875,6 +943,11 @@ static class Glow
                 break;
             case WM_COMMAND:
                 OnCommand((uint)(w.ToInt64() & 0xFFFF));
+                return IntPtr.Zero;
+            case WM_WTSSESSION_CHANGE:
+                int change = (int)w.ToInt64();
+                if (change == WTS_SESSION_LOCK) _locked = true;
+                else if (change == WTS_SESSION_UNLOCK) _locked = false;
                 return IntPtr.Zero;
             case WM_DISPLAYCHANGE:
                 _screenSig = "";                 // rebuild on the next sync tick, once the layout settles

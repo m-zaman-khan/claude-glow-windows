@@ -9,7 +9,7 @@ $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $refs = if ($PSVersionTable.PSEdition -eq 'Core') {
     @('System.Drawing.Primitives', 'System.Drawing.Common', 'System.Collections', 'System.Threading',
       'System.Diagnostics.Process', 'System.Runtime.InteropServices', 'System.ComponentModel.Primitives',
-      'System.Text.Encoding.CodePages', 'System.Console')
+      'System.Text.Encoding.CodePages', 'System.Console', 'System.Text.RegularExpressions')
 } else { @('System.Drawing') }
 Add-Type -Path (Join-Path $here 'GlowShared.cs') -ReferencedAssemblies $refs
 
@@ -138,6 +138,114 @@ try {
     $m.ReleaseMutex(); $m.Dispose()
     Check 'not running once it is released' (-not [GlowState]::IsOverlayRunning($tmp))
     Check 'no pid file reads as 0'          ([GlowState]::ReadPid($tmp) -eq 0)
+
+    Write-Host 'Claude Code session index'
+    # A fake profile with fake config dirs: the real %USERPROFILE%\.claude* are
+    # never read or written here.
+    $prof = Join-Path $tmp 'profile'
+    $cc   = Join-Path $prof '.claude\sessions'
+    $ccx  = Join-Path $prof '.claude-x\sessions'
+    $ccy  = Join-Path $prof '.claude-y\sessions'
+    New-Item -ItemType Directory -Path $cc, $ccx, $ccy -Force | Out-Null
+    [IO.File]::WriteAllText((Join-Path $prof '.claude-x\settings.json'), '{}')
+    $myStart = (Get-Process -Id $PID).StartTime.ToFileTimeUtc()
+    # A process that has come and gone: its pid is dead.
+    $gone = Start-Process cmd.exe -ArgumentList '/c', 'exit' -PassThru -WindowStyle Hidden
+    $gone.WaitForExit()
+    function Write-Rec([string] $dir, [string] $file, [string] $json) { [IO.File]::WriteAllText((Join-Path $dir $file), $json) }
+    Write-Rec $cc "$PID.json" ('{"pid":' + $PID + ',"sessionId":"live-sess","cwd":"C:\\p\\proj","procStart":"' + $myStart + '","pidDomain":"win32:x","name":"Fix \"OAuth\" login \u00e9","nameSource":"user"}')
+    Write-Rec $cc "$($gone.Id).json" ('{"pid":' + $gone.Id + ',"sessionId":"dead-sess","procStart":"' + $myStart + '","name":""}')
+    Write-Rec $cc 'reused.json' ('{"pid":' + $PID + ',"sessionId":"reused-sess","procStart":"' + ($myStart - 100000000) + '"}')
+    Write-Rec $cc 'msepoch.json' ('{"pid":' + $PID + ',"sessionId":"ms-sess","procStart":"1797175760805"}')
+    Write-Rec $cc 'wsl.json' ('{"pid":' + $gone.Id + ',"sessionId":"wsl-sess","pidDomain":"linux:box"}')
+    Write-Rec $cc 'peer.json' '{"pid":1234,"token":"abc","peerProtocol":1}'
+    Write-Rec $cc 'half.json' '{"pid":12'
+    Write-Rec $cc '777.abc.key' '{"sessionId":"key-file"}'
+    Write-Rec $ccx 'alt.json' ('{"pid":' + $gone.Id + ',"sessionId":"alt-sess","name":"In the alt dir"}')
+    Write-Rec $ccy 'other.json' ('{"pid":' + $PID + ',"sessionId":"y-sess"}')
+
+    $dirs = @([GlowHealth]::ConfigDirs($prof, $null))
+    Check 'config dirs: .claude first'                  ($dirs[0] -eq (Join-Path $prof '.claude'))
+    Check 'config dirs: a .claude-* with settings.json' ($dirs -contains (Join-Path $prof '.claude-x'))
+    Check 'config dirs: not one without'                (-not ($dirs -contains (Join-Path $prof '.claude-y')))
+    Check 'config dirs: CLAUDE_CONFIG_DIR is not doubled' (@([GlowHealth]::ConfigDirs($prof, (Join-Path $prof '.claude-x\'))).Count -eq 2)
+    Check 'config dirs: CLAUDE_CONFIG_DIR elsewhere is added' (@([GlowHealth]::ConfigDirs($prof, 'Q:\elsewhere')) -contains 'Q:\elsewhere')
+
+    $idx = [ClaudeSessions]::Load([string[]] $dirs)
+    Check 'index: sessionId, pid and name parsed'      ($idx['live-sess'].Pid -eq $PID -and $idx['live-sess'].Name -eq "Fix `"OAuth`" login $([char] 0xE9)")
+    Check 'index: a .claude-* dir is read too'          ($idx.ContainsKey('alt-sess'))
+    Check 'index: peer-token, partial and .key files are skipped' (
+        $idx.Count -eq 6 -and -not $idx.ContainsKey('key-file') -and -not $idx.ContainsKey('y-sess'))
+    Check 'index: keys are case-insensitive'            ($idx.ContainsKey('LIVE-SESS'))
+    Check 'alive: this very process'                    ([ClaudeSessions]::IsAlive($idx['live-sess']) -eq $true)
+    Check 'dead: a pid that has exited'                 ([ClaudeSessions]::IsAlive($idx['dead-sess']) -eq $false)
+    Check 'dead: a live pid with another start time (reused)' ([ClaudeSessions]::IsAlive($idx['reused-sess']) -eq $false)
+    Check 'a procStart that is no FILETIME skips the reuse check' ([ClaudeSessions]::IsAlive($idx['ms-sess']) -eq $true)
+    Check 'a pid from another domain (WSL) is unknown'  ($null -eq [ClaudeSessions]::IsAlive($idx['wsl-sess']))
+
+    Write-Host 'session names and the dead-session sweep'
+    Get-ChildItem -LiteralPath $ses -File | Remove-Item -Force
+    [IO.File]::WriteAllText((Join-Path $ses 'live-sess'), "C:\p\proj`r`n")
+    [IO.File]::WriteAllText((Join-Path $ses 'dead-sess'), "C:\p\dead`r`n")
+    [IO.File]::WriteAllText((Join-Path $ses 'dead-sess.done'), "C:\p\dead`r`n")
+    [IO.File]::WriteAllText((Join-Path $ses 'alt-sess.done'), "C:\p\alt`r`n")
+    [IO.File]::WriteAllText((Join-Path $ses 'nosuchsession1'), '')
+    $list = [GlowState]::ListSessions($tmp, $cfg, [DateTime]::UtcNow, $idx)
+    $byKey = @{}; foreach ($s in $list) { $byKey[$s.Key] = $s }
+    Check 'named by Claude''s session name when it has one' ($byKey['live-sess'].Name -eq "Fix `"OAuth`" login $([char] 0xE9)")
+    Check '  and Project stays the path'                    ($byKey['live-sess'].Project -eq 'C:\p\proj')
+    Check 'an empty session name falls back to the folder'  ($byKey['dead-sess'].Name -eq 'dead')
+    Check 'no session file falls back to the key prefix'    ($byKey['nosuchsession1'].Name -eq 'nosuchse')
+    # The 3-argument form loads the index itself, from %USERPROFILE% - pointed
+    # at the fake profile for this one call.
+    $savedProfile = $env:USERPROFILE; $savedCfgDir = $env:CLAUDE_CONFIG_DIR
+    try {
+        $env:USERPROFILE = $prof; Remove-Item Env:\CLAUDE_CONFIG_DIR -ErrorAction SilentlyContinue
+        $own = @([GlowState]::ListSessions($tmp, $cfg, [DateTime]::UtcNow)) | Where-Object { $_.Key -eq 'live-sess' }
+    } finally {
+        $env:USERPROFILE = $savedProfile
+        if ($null -ne $savedCfgDir) { $env:CLAUDE_CONFIG_DIR = $savedCfgDir }
+    }
+    Check 'the 3-argument ListSessions loads the index itself' ($own.Name -eq $byKey['live-sess'].Name)
+    $swept = @([GlowState]::SweepDead($list, $idx))
+    Check 'SweepDead takes the dead session''s block'       ($swept.Count -eq 1 -and $swept[0].Key -eq 'dead-sess' -and -not (Test-Path (Join-Path $ses 'dead-sess')))
+    Check '  but leaves its finished turn to show'          (Test-Path (Join-Path $ses 'dead-sess.done'))
+    Check '  and a live session''s block'                   (Test-Path (Join-Path $ses 'live-sess'))
+    Check '  and a session with no file (unknown)'          (Test-Path (Join-Path $ses 'nosuchsession1'))
+    Get-ChildItem -LiteralPath $ses -File | Remove-Item -Force
+
+    Write-Host 'away: finished turns kept back are re-shown'
+    $spent = Join-Path $ses 'spent.done'; $fresh = Join-Path $ses 'fresh.done'; $blk = Join-Path $ses 'blk'
+    foreach ($f in $spent, $fresh, $blk) { [IO.File]::WriteAllText($f, '') }
+    Age $spent 600; Age $fresh 1; Age $blk 600
+    $freshAt = [IO.File]::GetLastWriteTimeUtc($fresh); $blkAt = [IO.File]::GetLastWriteTimeUtc($blk)
+    $now = [DateTime]::UtcNow
+    Check 'ReshowSpent re-dates the one spent .done'  ([GlowState]::ReshowSpent($tmp, $cfg, $now) -eq 1)
+    Check '  to now minus the grace'                   ([Math]::Abs(($now.AddMilliseconds(-$cfg.GraceMs) - [IO.File]::GetLastWriteTimeUtc($spent)).TotalMilliseconds) -lt 50)
+    $re = [GlowState]::ListSessions($tmp, $cfg, $now) | Where-Object { $_.Key -eq 'spent' }
+    Check '  so it is listed and visible again'        ($null -ne $re -and $re.Visible)
+    Check '  a .done still inside its glow is untouched' ([IO.File]::GetLastWriteTimeUtc($fresh) -eq $freshAt)
+    Check '  a blocked marker is untouched'            ([IO.File]::GetLastWriteTimeUtc($blk) -eq $blkAt)
+    Check '  and it then expires as normal'            ([GlowState]::SweepSpent($tmp, $cfg, $now.AddMilliseconds($cfg.DoneTtlMs)) -eq 1)
+    Get-ChildItem -LiteralPath $ses -File | Remove-Item -Force
+
+    Write-Host 'sound and do not disturb'
+    Check 'accepts notifications (5): sound plays'     (-not [GlowState]::DoNotDisturb(5))
+    Check 'every other state holds it'                 (@(1, 2, 3, 4, 6, 7 | Where-Object { -not [GlowState]::DoNotDisturb($_) }).Count -eq 0)
+    $live = [GlowState]::DoNotDisturb()
+    Write-Host "        (this desktop right now: do not disturb = $live)"
+
+    Write-Host 'health'
+    $wired = Join-Path $prof '.claude'
+    Check 'no settings.json: not wired'                (-not [GlowHealth]::IsWired($wired))
+    [IO.File]::WriteAllText((Join-Path $wired 'settings.json'), '{"hooks":{"Stop":[{"hooks":[{"command":"cmd.exe","args":["/c","C:\\Users\\x\\AppData\\Local\\claude-glow\\glow.cmd","done"]}]}]}}')
+    Check 'settings.json naming claude-glow: wired'    ([GlowHealth]::IsWired($wired))
+    Check 'settings.json without it: not wired'        (-not [GlowHealth]::IsWired((Join-Path $prof '.claude-x')))
+    Check 'a missing dir: not wired'                   (-not [GlowHealth]::IsWired((Join-Path $prof '.claude-nope')))
+    Check 'no heartbeat: no last signal'               ($null -eq [GlowHealth]::LastSignal($tmp))
+    [IO.File]::WriteAllText((Join-Path $tmp 'heartbeat'), '')
+    $sig = [GlowHealth]::LastSignal($tmp)
+    Check 'heartbeat: last signal is its time'         ($null -ne $sig -and [Math]::Abs(([DateTime]::UtcNow - $sig).TotalSeconds) -lt 5)
 } finally {
     Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
 }
