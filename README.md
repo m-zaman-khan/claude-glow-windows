@@ -526,8 +526,8 @@ that `CLAUDE_CONFIG_DIR` is honoured; and that both fallback rungs — no sessio
 id, then no project dir — still light the screen rather than leaving it dark.
 With a real `Glow.exe` copied in, it checks the self-heal: `on` starts an overlay
 when none is running, `stopped` prevents it, and `off` and `end` never start one.
-It also checks that a project path full of `&`, `%`, `^` and parentheses reaches
-the marker intact, losing only a `!`.
+It also checks that a project path full of `&`, `%`, `^`, `!` and parentheses
+reaches the marker exactly as written.
 
 `test-overlay.ps1` builds the sources and tests the binary that actually ships.
 It asserts four click-through strips per monitor at the correct *physical* pixel
@@ -632,9 +632,10 @@ Once installed, nothing runs through PowerShell: the shortcuts and hooks start
   until you dismiss it from the settings window or the tray.
 - **Self-healing is Windows-side only.** WSL hooks do not start the overlay; WSL
   sessions glow once it is running.
-- **A `!` in a project path is dropped from its display name**, a side effect of
-  writing the path from `cmd` without an extra process. The marker itself is
-  unaffected.
+- **Non-ASCII project names outside the console code page show as `?`** in the
+  waiting list. `cmd` writes the marker in the console's OEM code page, and
+  switching it would cost an extra process on every hook. The marker is always
+  created; only the displayed name is affected.
 
 ## License
 

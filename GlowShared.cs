@@ -445,7 +445,10 @@ public static class GlowState
         try {
             ProcessStartInfo psi = new ProcessStartInfo(exePath);
             if (!GlowPaths.IsDefault(sd)) psi.Arguments = "-StateDir \"" + sd.TrimEnd('\\') + "\"";
-            psi.UseShellExecute = false;
+            // Through the shell, so the overlay inherits no handles. Started from
+            // anything that holds a pipe (a hook does), a long-lived child that
+            // inherited it would keep that pipe open for its whole life.
+            psi.UseShellExecute = true;
             psi.WorkingDirectory = Path.GetDirectoryName(exePath);
             Process.Start(psi);
             return true;
