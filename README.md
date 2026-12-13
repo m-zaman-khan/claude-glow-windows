@@ -371,10 +371,13 @@ waiting, blocked wins and the edges are orange. Both colours can be changed.
 | Event | Glow | Why |
 | --- | --- | --- |
 | `Stop` | answer ready | Claude finished its turn — worth a glance, not a standing demand |
+| `StopFailure` | answer ready | The turn died on an API error (rate limit, overload). It fires instead of `Stop`, so without it these turns never glowed |
 | `Notification` (`permission_prompt`, `elicitation_dialog`, `elicitation_url_dialog`) | blocked | Claude wants a tool permission, or an MCP server is asking you something |
 | `PreToolUse` (`AskUserQuestion`) | blocked | Claude is waiting on your selection |
+| `PermissionRequest` | blocked | The permission dialog just appeared. The notification above can arrive seconds later and stays only as a backstop |
 | `UserPromptSubmit` | off | You sent a prompt — Claude is working again |
 | `PostToolUse` | off | A tool finished; covers the "you approved a permission" case, since no hook fires at the approve-click moment |
+| `PermissionDenied` | off | You said no. Nothing used to fire here, so a denied permission left the glow lit |
 | `SessionEnd` | off | Session closed |
 | *dismiss, in the window or the tray* | off | You are telling it you have seen it |
 
@@ -597,9 +600,10 @@ on screen**. If the edges light, the overlay is fine and the problem is on the
 Claude Code side, so check that `%USERPROFILE%\.claude\settings.json` contains
 the hook entries.
 
-**Glow appears but doesn't clear.** Likely a denied permission, since no hook
-fires on denial. It clears on the next tool call or the next turn, or dismiss
-that session from the waiting list.
+**Glow appears but doesn't clear.** A denied permission now clears it through
+`PermissionDenied`. On a Claude Code version without that hook, it clears on
+the next tool call or turn instead. Either way, you can dismiss that session
+from the waiting list.
 
 **Glow won't clear.** Some session is still waiting on you — that is the glow
 doing its job. The waiting list, in the window or the tray menu, says which;

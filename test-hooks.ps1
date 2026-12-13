@@ -71,6 +71,17 @@ Assert 'answering clears'                    (@($offHook['args'])[-1]  -eq 'off'
 # signal before it could ever show.
 Assert 'SessionEnd only drops the block'     (@($endHook['args'])[-1]  -eq 'end')
 
+# Three events the first wiring missed. PermissionRequest fires as the dialog
+# appears; the permission_prompt notification can arrive seconds later.
+# PermissionDenied: nothing used to fire when you said no, so the glow stuck.
+# StopFailure replaces Stop when a turn dies on an API error.
+$permReq  = @(@($s.hooks.PermissionRequest)[0]['hooks'])[0]
+$permDen  = @(@($s.hooks.PermissionDenied)[0]['hooks'])[0]
+$stopFail = @(@($s.hooks.StopFailure)[0]['hooks'])[0]
+Assert 'a permission request marks it blocked at once'     ($null -ne $permReq -and @($permReq['args'])[-1] -eq 'on')
+Assert 'a denied permission clears it'                     ($null -ne $permDen -and @($permDen['args'])[-1] -eq 'off')
+Assert 'a turn that died on an API error still glows done' ($null -ne $stopFail -and @($stopFail['args'])[-1] -eq 'done')
+
 Write-Host 'idempotent'
 $twice = Roundtrip (Merge-GlowHook -Settings $s -LauncherPath $launcher)
 Assert 're-running adds nothing' ((Count-GlowHook $twice) -eq $wiringCount)

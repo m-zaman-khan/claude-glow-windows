@@ -369,6 +369,9 @@ function Get-GlowWiring {
     return @(
         # Finished its turn: your answer is ready, but nothing is blocked.
         [pscustomobject] @{ Event = 'Stop';         Matcher = $null; Hook = $done }
+        # A turn that dies on an API error (rate limit, overload) fires this
+        # instead of Stop. Without it those turns never glowed at all.
+        [pscustomobject] @{ Event = 'StopFailure';  Matcher = $null; Hook = $done }
 
         # Genuinely blocked - Claude cannot continue without you.
 
@@ -376,12 +379,19 @@ function Get-GlowWiring {
                             Matcher = 'permission_prompt|elicitation_dialog|elicitation_url_dialog'
                             Hook = $on }
         [pscustomobject] @{ Event = 'PreToolUse';   Matcher = 'AskUserQuestion'; Hook = $on }
+        # Fires as the permission dialog appears. The permission_prompt
+        # notification above can arrive seconds later, so it stays only as a
+        # backstop.
+        [pscustomobject] @{ Event = 'PermissionRequest'; Matcher = $null; Hook = $on }
 
         # Glow off: you have unblocked it, or the session is over.
         [pscustomobject] @{ Event = 'UserPromptSubmit'; Matcher = $null; Hook = $off }
         # PostToolUse covers the approved-a-permission case; no hook fires at the
         # moment you click approve.
         [pscustomobject] @{ Event = 'PostToolUse';      Matcher = $null; Hook = $off }
+        # Saying no used to fire nothing, so a denied permission left the glow
+        # lit until the next tool call.
+        [pscustomobject] @{ Event = 'PermissionDenied'; Matcher = $null; Hook = $off }
         [pscustomobject] @{ Event = 'SessionEnd';       Matcher = $null; Hook = $end }
     )
 }
