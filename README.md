@@ -178,8 +178,9 @@ controls:
   switched off in Task Manager. Turning it on creates the shortcut and switches
   it on; turning it off deletes it.
 - **Open log** and **Reset to defaults** (which deletes `settings.ini`)
-- **Waiting now** — every waiting session, each with its own dismiss button. See
-  [The waiting list](#the-waiting-list).
+- **Waiting now** — every waiting session. Click a row to go to that session's
+  window; its ✕ (or Delete) dismisses it. See [The waiting list](#the-waiting-list)
+  and [Going to a session](#going-to-a-session).
 
 Every change is saved to `settings.ini` at once and applied live: the real
 screen edges light for about 3 s in the colour you are editing, so you judge the
@@ -207,7 +208,7 @@ Right-click it for:
 
 - **Settings…** — open the settings window
 - **One row per waiting session**, e.g. `alpha · blocked 3m 12s` — click a row
-  to dismiss just that session
+  to go to that session's window. Dismiss one at a time from the settings window
 - **Dismiss all** — clear every waiting session at once, the same as a left-click
 - **Show on screen** — light the edges in the blocked colour for about 3 s, to
   check the overlay without waiting on Claude. Like the window's, it shows even
@@ -458,9 +459,23 @@ session starts waiting again, it is listed again.
 Answer-ready rows last only as long as their glow, so in practice the list is
 mostly blocked sessions.
 
-A row cannot take you to its session's window. Several chat tabs share one
-editor process, so there is no reliable way to tell which window a session is
-in.
+### Going to a session
+
+Click a waiting session - in the settings window or the tray - and its window
+comes to the front. Claude Code keeps a small file for each running session
+that links the session id the markers use to its process; from the process:
+
+| Where the session runs | What comes forward |
+| --- | --- |
+| A terminal (classic console or Windows Terminal) | That terminal window. In a Windows Terminal window with several tabs, the window comes forward but the tab can't be selected - Windows Terminal offers no way to |
+| A terminal inside an editor | The editor window whose title names the session's project folder |
+| A Claude Code chat in VS Code, Cursor or Windsurf | That editor window, then the extension's open-session link selects the chat tab. With several windows open on the same folder, only the window comes forward, since the link would open a duplicate in the wrong one |
+| The Claude desktop app | The app's window; there is no verified way to select the session |
+
+When a window can't be found - the session has ended, or it runs where this
+can't see (WSL, another machine) - the row says "couldn't find its window" for
+a few seconds. `Glow.exe --jump <session-id>` does the same from a script and
+exits 0 if it jumped, 1 if it couldn't.
 
 ### Sound and pulse
 
@@ -532,6 +547,7 @@ arguments.
 | --- | --- |
 | `--settings` | Open the settings window instead of the overlay. The Start menu entry runs this. |
 | `--ensure` | Start the overlay if it is not running and was not stopped on purpose, then exit. The hooks run this. |
+| `--jump <session-id>` | Bring that Claude Code session's window to the front, then exit: 0 if it jumped, 1 if it couldn't. |
 | `-StateDir <dir>` | Use another state directory, with its own settings, sessions, log and instance. The tests use this so they never touch a real install. |
 | `-AwayTestMs <ms>` | Tests only: how long without input counts as away, instead of 2 minutes. |
 

@@ -232,7 +232,7 @@ function Build-GlowExe {
     Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
     # The overlay, the shared contract and the settings window build into one exe.
     $dir = Split-Path -Parent $SourcePath
-    $sources = @($SourcePath) + @(foreach ($name in 'GlowShared.cs', 'GlowSettings.cs') {
+    $sources = @($SourcePath) + @(foreach ($name in 'GlowShared.cs', 'GlowSettings.cs', 'GlowJump.cs') {
         $p = Join-Path $dir $name
         if (Test-Path -LiteralPath $p) { $p }
     })

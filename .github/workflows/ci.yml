@@ -48,6 +48,9 @@ jobs:
       - name: Settings window launches, single instance, idle CPU
         shell: powershell
         run: .\test-settings.ps1
+      - name: Window jump finds and raises a session's window
+        shell: powershell
+        run: .\test-jump.ps1
       - name: Overlay log
         if: always()
         shell: powershell

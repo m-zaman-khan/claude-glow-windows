@@ -171,6 +171,7 @@ static class Glow
     static int _soundAt = Environment.TickCount - 60000;
     static int _tipCount = -1;
     static readonly List<string> _menuKeys = new List<string>();
+    static readonly List<string> _menuLogNames = new List<string>();   // project folders, for the log
     static string _screenSig = "";
     static string _lastError = "";
     static int _errorRepeat;
@@ -260,6 +261,7 @@ static class Glow
         _logPath = GlowPaths.Log(_sd);
         if (GlowArgs.Has(argv, "settings")) return RunSettings(_sd);
         if (GlowArgs.Has(argv, "ensure")) return Ensure(_sd);
+        if (GlowArgs.Has(argv, "jump")) return GlowJump.Run(GlowArgs.Value(argv, "jump"));
 
         // A hook's revival must not undo a deliberate stop. Every other start -
         // login, the Start menu, the installer - is you asking for it, and does.
@@ -866,10 +868,12 @@ static class Glow
         AppendMenu(menu, MF_STRING, CMD_SETTINGS, "Settings…");
         // One row per waiting session; clicking one dismisses just that one.
         _menuKeys.Clear();
+        _menuLogNames.Clear();
         foreach (WaitingSession s in GlowState.ListSessions(_sd, _cfg, now, _claude)) {
             AppendMenu(menu, MF_STRING, CMD_ROW + (uint)_menuKeys.Count,
                 s.Name.Replace("&", "&&") + " · " + KindName(s.Kind) + " " + Ago(s.Age));
             _menuKeys.Add(s.Key);
+            _menuLogNames.Add(LogName(s));
         }
         AppendMenu(menu, MF_STRING, CMD_DISMISS, "Dismiss all");
         AppendMenu(menu, MF_STRING, CMD_TEST, "Show on screen");
@@ -928,9 +932,12 @@ static class Glow
                 break;
             default:
                 if (id >= CMD_ROW && id - CMD_ROW < _menuKeys.Count) {
-                    string key = _menuKeys[(int)(id - CMD_ROW)];
-                    Log("tray    dismissed " + key);
-                    GlowState.Dismiss(_sd, key);
+                    // A row is a way back to that session: its window comes to the
+                    // front. Dismissing one at a time lives in the settings window.
+                    int row = (int)(id - CMD_ROW);
+                    string reason;
+                    if (GlowJump.Jump(_menuKeys[row], out reason)) Log("jump    " + _menuLogNames[row] + " (" + reason + ")");
+                    else Log("jump    " + _menuLogNames[row] + ": " + reason);
                 }
                 break;
         }

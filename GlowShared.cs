@@ -554,6 +554,8 @@ public sealed class ClaudeSessionInfo
     public int Pid;           // 0 when unusable here, e.g. a WSL pid
     public long ProcStart;    // the process's creation time as a UTC FILETIME; 0 if unknown
     public string Name;       // Claude's name for the session, may be ""
+    public string Cwd;        // the session's working folder, may be ""
+    public string Entrypoint; // where it runs: "cli", "claude-vscode", ... may be ""
 }
 
 public static class ClaudeSessions
@@ -569,6 +571,8 @@ public static class ClaudeSessions
     static readonly Regex ProcStartRx = new Regex("\"procStart\"\\s*:\\s*\"?(\\d+)");
     static readonly Regex PidDomainRx = new Regex("\"pidDomain\"\\s*:\\s*\"([^\"]*)\"");
     static readonly Regex NameRx      = new Regex("\"name\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"");
+    static readonly Regex CwdRx       = new Regex("\"cwd\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"");
+    static readonly Regex EntryRx     = new Regex("\"entrypoint\"\\s*:\\s*\"([^\"]*)\"");
 
     // Every session in every config dir, keyed by session id - which is what the
     // hooks name their markers after.
@@ -602,6 +606,8 @@ public static class ClaudeSessions
         ClaudeSessionInfo s = new ClaudeSessionInfo();
         s.SessionId = id.Groups[1].Value;
         s.Name = "";
+        s.Cwd = "";
+        s.Entrypoint = "";
         Match m = PidRx.Match(json);
         int pid;
         if (m.Success && int.TryParse(m.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out pid)) s.Pid = pid;
@@ -617,6 +623,12 @@ public static class ClaudeSessions
             && ps > 116444736000000000L && ps < DateTime.UtcNow.AddDays(1).ToFileTimeUtc()) s.ProcStart = ps;
         m = NameRx.Match(json);
         if (m.Success) { try { s.Name = Regex.Unescape(m.Groups[1].Value).Trim(); } catch { s.Name = m.Groups[1].Value; } }
+        // The window jump uses these: where the session runs, and its folder to
+        // pick the right editor window by title.
+        m = CwdRx.Match(json);
+        if (m.Success) { try { s.Cwd = Regex.Unescape(m.Groups[1].Value); } catch { s.Cwd = m.Groups[1].Value; } }
+        m = EntryRx.Match(json);
+        if (m.Success) s.Entrypoint = m.Groups[1].Value;
         return s;
     }
 

@@ -1068,6 +1068,14 @@ internal static class GlowSettings
             RefreshWaiting(DateTime.UtcNow);
         }
 
+        // Brings that session's own window forward. False when it can't be
+        // found - a session without a live process, or a window we can't tell.
+        internal bool Jump(string key)
+        {
+            string reason;
+            return GlowJump.Jump(key, out reason);
+        }
+
         internal void OpenLog()
         {
             Try("open the log", delegate {
@@ -1968,9 +1976,11 @@ internal static class GlowSettings
         internal SessionRow(Window w, WaitingSession s) : base(w, true)
         {
             AccessibleRole = AccessibleRole.PushButton;
-            AccAction = "Dismiss";
+            AccAction = "Go to session";
+            Cursor = Cursors.Hand;
             Update(s);
-            W.Tips.SetToolTip(this, string.IsNullOrEmpty(s.Project) ? s.Name : s.Project);
+            W.Tips.SetToolTip(this, (string.IsNullOrEmpty(s.Project) ? s.Name : s.Project)
+                + "\nClick to go to this session. The x, or Delete, dismisses it.");
         }
 
         // Name is Claude's own session name when it has one; the tooltip keeps
@@ -1980,8 +1990,10 @@ internal static class GlowSettings
             bool renamed = s != null && s.Name != ns.Name;
             s = ns;
             Key = ns.Key;
-            string m = (ns.Kind == WaitKind.Blocked ? "blocked" : "answer ready") + " \u00B7 " + Age(ns.Age);
-            AccessibleName = "Dismiss " + ns.Name;
+            // A failed jump says so in place of the age, for 3 s.
+            string m = noted && unchecked(Environment.TickCount - noteUntil) < 0 ? "couldn't find its window"
+                : (ns.Kind == WaitKind.Blocked ? "blocked" : "answer ready") + " \u00B7 " + Age(ns.Age);
+            AccessibleName = "Go to " + ns.Name;
             if (renamed) Invalidate();
             if (m == meta) return;
             meta = m;
@@ -1990,8 +2002,37 @@ internal static class GlowSettings
         }
 
         RectangleF X { get { return L(LW - 34, (LH - 24) / 2, 24, 24); } }
-        protected override bool Hits(Point p) { return X.Contains(p); }
-        internal override void Activate() { W.Dismiss(Key); }
+        // The whole row goes to the session; its x dismisses it. Where the press
+        // landed decides, so a keyboard activation (no press) always jumps.
+        Point pressAt = new Point(-1, -1);
+        bool noted;          // TickCount goes negative after ~25 days up, so not just a time
+        int noteUntil;
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            pressAt = e.Location;
+            base.OnMouseDown(e);
+        }
+
+        internal override void Activate()
+        {
+            bool onX = X.Contains(pressAt);
+            pressAt = new Point(-1, -1);
+            if (onX) { W.Dismiss(Key); return; }
+            if (W.Jump(Key)) return;
+            noted = true;
+            noteUntil = unchecked(Environment.TickCount + 3000);
+            meta = null;
+            Update(s);
+        }
+
+        protected override bool IsInputKey(Keys k) { return k == Keys.Delete || base.IsInputKey(k); }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Delete) { e.Handled = true; W.Dismiss(Key); return; }
+            base.OnKeyDown(e);
+        }
 
         internal override int Step(double dt, double now)
         {
