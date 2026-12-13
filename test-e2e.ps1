@@ -40,24 +40,30 @@ if (-not $running) {
     Write-Host 'skip claude-glow is not running; install it first' -ForegroundColor Yellow; exit 0
 }
 
-function Get-Warmth {
+# Average colour of a strip along the top edge. A finished turn glows blue and a
+# block glows orange, so "lit" is any clear shift away from the baseline, not
+# warmth.
+function Get-EdgeColour {
     $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
     $w = [Math]::Min(400, $b.Width); $h = 24
     $bm = New-Object System.Drawing.Bitmap $w, $h
     $g = [System.Drawing.Graphics]::FromImage($bm)
     $g.CopyFromScreen($b.X + [int](($b.Width - $w) / 2), $b.Y, 0, 0, (New-Object System.Drawing.Size($w, $h)))
-    $g.Dispose(); $s = 0.0; $n = 0
+    $g.Dispose(); $r = 0.0; $gr = 0.0; $bl = 0.0; $n = 0
     for ($y = 0; $y -lt $h; $y += 2) {
-        for ($x = 0; $x -lt $w; $x += 4) { $c = $bm.GetPixel($x, $y); $s += ($c.R - $c.B); $n++ }
+        for ($x = 0; $x -lt $w; $x += 4) { $c = $bm.GetPixel($x, $y); $r += $c.R; $gr += $c.G; $bl += $c.B; $n++ }
     }
-    $bm.Dispose(); return $s / $n
+    $bm.Dispose(); return ,@(($r / $n), ($gr / $n), ($bl / $n))
+}
+function Get-Shift([double[]] $a, [double[]] $b) {
+    [Math]::Sqrt([Math]::Pow($a[0] - $b[0], 2) + [Math]::Pow($a[1] - $b[1], 2) + [Math]::Pow($a[2] - $b[2], 2))
 }
 
 Get-ChildItem $sess -File -ErrorAction SilentlyContinue | Remove-Item -Force
 Remove-Item (Join-Path $state 'glow') -Force -ErrorAction SilentlyContinue
 Start-Sleep -Seconds 2
-$base = Get-Warmth
-Write-Host ("baseline warmth {0:N1}" -f $base)
+$base = Get-EdgeColour
+Write-Host ("baseline edge colour {0:N0},{1:N0},{2:N0}" -f $base[0], $base[1], $base[2])
 Write-Host 'running a real claude -p session...'
 
 $job = Start-Job -ScriptBlock { param($exe) & $exe -p 'Reply with exactly: ok' 2>&1 | Out-String } -ArgumentList $claude
@@ -67,7 +73,7 @@ $markerAt = $null; $litAt = $null; $darkAt = $null; $markerGone = $null
 while (((Get-Date) - $t0).TotalSeconds -lt 90) {
     $el  = ((Get-Date) - $t0).TotalSeconds
     $any = @(Get-ChildItem $sess -File -ErrorAction SilentlyContinue)
-    $lit = ((Get-Warmth) - $base) -gt 8
+    $lit = (Get-Shift (Get-EdgeColour) $base) -gt 12
     if (-not $markerAt   -and $any.Count)              { $markerAt = $el }
     if (-not $litAt      -and $lit)                    { $litAt = $el }
     if ($litAt -and -not $darkAt -and -not $lit)       { $darkAt = $el }
