@@ -6,7 +6,8 @@
   The other suites drive the launcher and the overlay directly. This one runs
   `claude -p` for real, so Claude Code fires its own hooks with its own session
   id, and then watches the screen. It is the only test that would have caught
-  SessionEnd wiping a finished-turn marker before it could ever be seen.
+  SessionEnd wiping a finished-turn marker before it could ever be seen, and the
+  only one that proves a self-healed overlay outlives the session that revived it.
 
   Needs the claude CLI on PATH and a signed-in account, and it spends a few
   tokens. Not run in CI for those reasons.
@@ -93,6 +94,33 @@ if ($litAt -and $darkAt) {
     Assert 'it expires by itself'             (($darkAt - $litAt) -gt 3.0 -and ($darkAt - $litAt) -lt 12.0)
 }
 Assert 'the spent marker is cleaned up'       ($null -ne $markerGone)
+
+# --- self-heal survives Claude ---------------------------------------------
+# Kill the overlay the way a crash would - no "stopped" left behind - and let a
+# real session's hooks bring it back. The revived overlay must outlive the
+# session: Claude Code may clean up its hooks' process tree, and an overlay
+# started inside that tree would go with it.
+Write-Host ''
+Write-Host 'self-heal: killing the overlay, then running a real session...'
+$exe = Join-Path $state 'Glow.exe'
+$old = [int] (Get-Content -LiteralPath $pidFile -Raw).Trim()
+Stop-Process -Id $old -Force -ErrorAction SilentlyContinue
+Wait-Process -Id $old -Timeout 5 -ErrorAction SilentlyContinue
+
+$job = Start-Job -ScriptBlock { param($exe) & $exe -p 'Reply with exactly: ok' 2>&1 | Out-String } -ArgumentList $claude
+# The job ends only at EOF on claude's output, so this also catches a revived
+# overlay that inherited the hook's handles and holds the pipe open forever.
+$ended = [bool] (Wait-Job $job -Timeout 120)
+Remove-Job $job -Force -ErrorAction SilentlyContinue
+# Give any clean-up of the session's process tree time to land.
+Start-Sleep -Seconds 3
+$newPid = 0
+if (Test-Path -LiteralPath $pidFile) { $newPid = [int] (Get-Content -LiteralPath $pidFile -Raw).Trim() }
+$revived = ($newPid -ne 0) -and ($newPid -ne $old) -and [bool] (Get-Process -Id $newPid -ErrorAction SilentlyContinue)
+Assert 'the session ends: nothing it started holds its output open' $ended
+Assert 'an overlay is running after the session has exited'          $revived
+# Leave things as found.
+if (-not $revived) { Start-Process -FilePath $exe }
 
 Write-Host ''
 if ($fails -eq 0) { Write-Host 'end-to-end checks passed' -ForegroundColor Green; exit 0 }

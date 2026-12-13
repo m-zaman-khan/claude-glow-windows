@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Remove claude-glow: stop the overlay, drop the Startup shortcut, unwire the hooks.
+  Remove claude-glow: stop it, drop the Startup and Start menu shortcuts, unwire the hooks.
 
 .DESCRIPTION
   A timestamped backup of settings.json is written before the hooks are removed.
@@ -15,26 +15,27 @@ $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 . (Join-Path $root 'hooks-lib.ps1')
 
 $stateDir     = Join-Path $env:LOCALAPPDATA 'claude-glow'
-$pidPath      = Join-Path $stateDir 'pid'
 $settingsPaths = @(Get-GlowSettingsPath)
 $shortcutPath = Join-Path ([Environment]::GetFolderPath('Startup')) 'Claude Code Glow.lnk'
+$startMenuPath = Join-Path ([Environment]::GetFolderPath('Programs')) 'Claude Code Glow.lnk'
 
-# --- Stop the overlay ------------------------------------------------------
-# Kill by recorded PID rather than by process name; the overlay is a plain
-# powershell.exe and killing those by name would take the user's shells with it.
-if (Test-Path -LiteralPath $pidPath) {
-    $overlayPid = (Get-Content -LiteralPath $pidPath -Raw).Trim()
-    $proc = Get-Process -Id $overlayPid -ErrorAction SilentlyContinue
-    if ($proc) {
-        Stop-Process -Id $overlayPid -Force -ErrorAction SilentlyContinue
-        Write-Host "Stopped overlay (pid $overlayPid)."
-    }
+# --- Stop it ---------------------------------------------------------------
+# "stopped" first, so a hook firing mid-uninstall cannot revive the overlay.
+# Then close every Glow.exe running from the state dir - the overlay and any
+# open settings window - matched by full path, never by name, so another copy
+# of Glow.exe elsewhere is left alone.
+if (Test-Path -LiteralPath $stateDir) {
+    [System.IO.File]::WriteAllText((Join-Path $stateDir 'stopped'), '')
+    $closed = @(Stop-GlowProcesses -StateDir $stateDir)
+    if ($closed.Count) { Write-Host "Stopped Glow.exe (pid $($closed -join ', '))." }
 }
 
-# --- Startup shortcut ------------------------------------------------------
-if (Test-Path -LiteralPath $shortcutPath) {
-    Remove-Item -LiteralPath $shortcutPath -Force
-    Write-Host 'Removed Startup shortcut.'
+# --- Shortcuts -------------------------------------------------------------
+foreach ($lnk in $shortcutPath, $startMenuPath) {
+    if (Test-Path -LiteralPath $lnk) {
+        Remove-Item -LiteralPath $lnk -Force
+        Write-Host "Removed $lnk"
+    }
 }
 
 # --- Hooks -----------------------------------------------------------------

@@ -1,16 +1,20 @@
 <#
 .SYNOPSIS
-  Wire claude-glow into Claude Code and start it.
+  Build claude-glow, wire it into Claude Code, add it to the Start menu and start it.
 
 .DESCRIPTION
-  1. Merges the hook entries into %USERPROFILE%\.claude\settings.json
+  1. Compiles Glow.exe - the overlay and its settings window - from the sources
+     beside this script
+  2. Merges the hook entries into %USERPROFILE%\.claude\settings.json
      (a timestamped backup is written alongside first)
-  2. Adds a Startup shortcut so the overlay comes back after a reboot
-  3. Starts the overlay now
+  3. Adds Start menu -> "Claude Code Glow", which opens the settings window
+  4. Adds a Startup shortcut, enabled, so the overlay comes back after a reboot
+  5. Starts the overlay now
 
-  Safe to re-run; steps already applied are skipped.
-  Claude Code watches its settings files and reloads hooks without a restart,
-  so running sessions pick the wiring up on their own.
+  Safe to re-run; steps already applied are skipped, and your settings.ini is
+  kept. Re-running also re-enables "start with Windows" if Task Manager had
+  disabled it. Claude Code watches its settings files and reloads hooks
+  without a restart, so running sessions pick the wiring up on their own.
 #>
 #Requires -Version 5.1
 [CmdletBinding()]
@@ -76,8 +80,11 @@ $glowSource   = Join-Path $root 'Glow.cs'
 $stateDir     = Join-Path $env:LOCALAPPDATA 'claude-glow'
 $glowExe      = Join-Path $stateDir 'Glow.exe'
 $flagPath     = Join-Path $stateDir 'glow'
+$stoppedPath  = Join-Path $stateDir 'stopped'
 $settingsPaths = @(Get-GlowSettingsPath)
 $shortcutPath = Join-Path ([Environment]::GetFolderPath('Startup')) 'Claude Code Glow.lnk'
+$startMenuPath = Join-Path ([Environment]::GetFolderPath('Programs')) 'Claude Code Glow.lnk'
+$description  = 'Screen-edge glow when Claude Code needs you'
 
 if (-not (Test-Path -LiteralPath $glowSource)) {
     throw "Glow.cs not found next to install.ps1 (looked in $root)."
@@ -85,13 +92,11 @@ if (-not (Test-Path -LiteralPath $glowSource)) {
 
 New-Item -ItemType Directory -Path $stateDir -Force | Out-Null
 
-# Stop a running copy first: it holds a lock on its own exe, and a second one
-# would exit on the mutex anyway.
-$pidFile = Join-Path $stateDir 'pid'
-if (Test-Path -LiteralPath $pidFile) {
-    $prevPid = (Get-Content -LiteralPath $pidFile -Raw).Trim()
-    if ($prevPid) { Stop-Process -Id $prevPid -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 400 }
-}
+# "stopped" first, so a hook firing mid-install cannot revive the overlay. Then
+# close every Glow.exe running from here - the overlay and any open settings
+# window - because each holds a lock on the exe we are about to replace.
+[System.IO.File]::WriteAllText($stoppedPath, '')
+Stop-GlowProcesses -StateDir $stateDir | Out-Null
 
 # --- 0a. Overlay ------------------------------------------------------------
 # Native Win32 build: ~30MB against ~130MB for the PowerShell overlay, because
@@ -160,31 +165,39 @@ if ($Wsl) {
     }
 }
 
-# --- 2. Autostart ----------------------------------------------------------
+# --- 2. Start menu ---------------------------------------------------------
+# The front door: Start -> "Claude Code Glow" opens the settings window. The
+# exe carries the icon, drawn at build time.
+New-GlowShortcut -Path $startMenuPath -Target $runTarget -Arguments '--settings' `
+                 -Description $description -Icon $runTarget
+Write-Host "Added Start menu entry 'Claude Code Glow' at $startMenuPath"
+
+# --- 3. Autostart ----------------------------------------------------------
 if ($NoAutoStart) {
     Write-Host 'Skipped Startup shortcut (-NoAutoStart).'
 } else {
-    $shell = New-Object -ComObject WScript.Shell
-    $lnk = $shell.CreateShortcut($shortcutPath)
-    $lnk.TargetPath = $runTarget
-    $lnk.WorkingDirectory = $root
-    $lnk.WindowStyle = 7    # minimised
-    $lnk.Description = 'Ambient screen glow when Claude Code needs you'
-    $lnk.Save()
+    New-GlowShortcut -Path $shortcutPath -Target $runTarget -Description $description
+    # Disabling the entry in Task Manager keeps the shortcut but stops it from
+    # ever running. Installing again means "start with Windows", so say so.
+    Set-GlowStartupApproved -Enabled $true
     Write-Host "Added Startup shortcut at $shortcutPath"
 }
 
-# --- 3. Start it -----------------------------------------------------------
-# The overlay holds a named mutex, so a second copy exits on its own.
+# --- 4. Start it -----------------------------------------------------------
+# settings.ini is left alone, so re-installing keeps your colours and choices.
 # Start dark. Session files from a previous run belong to sessions that are long
 # gone, and a glow nobody can explain is worse than no glow.
 Remove-Item -LiteralPath $flagPath -Force -ErrorAction SilentlyContinue
 Get-ChildItem -LiteralPath (Join-Path $stateDir 'sessions') -File -ErrorAction SilentlyContinue |
     Remove-Item -Force -ErrorAction SilentlyContinue
+# A normal start clears "stopped", so the hooks may revive the overlay again.
+# It holds a named mutex, so a copy a hook started meanwhile wins and ours exits.
+Remove-Item -LiteralPath $stoppedPath -Force -ErrorAction SilentlyContinue
 Start-Process -FilePath $runTarget -WindowStyle Hidden
 
 Write-Host ''
 Write-Host 'claude-glow is running. Claude Code reloads hooks on its own -'
 Write-Host 'no restart needed, in the terminal or in the VS Code / Cursor extension.'
+Write-Host 'Settings: Start menu -> Claude Code Glow.'
 Write-Host "Test it now with:  New-Item -ItemType File -Force '$flagPath'"
 Write-Host ('Remove it any time:  & "{0}"' -f (Join-Path $root 'uninstall.ps1'))
