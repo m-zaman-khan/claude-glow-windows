@@ -73,7 +73,7 @@ try {
     # .claude-work not yet.
     $prof = Join-Path $tmp 'profile'
     foreach ($d in '.claude', '.claude-work') { New-Item -ItemType Directory -Path (Join-Path $prof $d) -Force | Out-Null }
-    Set-Content -LiteralPath (Join-Path $prof '.claude\settings.json') -Value '{"hooks":{"Notification":[{"command":"claude-glow\\glow.cmd on"}]}}' -Encoding ASCII
+    Set-Content -LiteralPath (Join-Path $prof '.claude\settings.json') -Value '{"hooks":{"Notification":[{"command":"C:\\Users\\test\\AppData\\Local\\claude-glow\\glow.cmd on"}]}}' -Encoding ASCII
     Set-Content -LiteralPath (Join-Path $prof '.claude-work\settings.json') -Value '{}' -Encoding ASCII
     Set-Content -LiteralPath (Join-Path $sd 'heartbeat') -Value '' -Encoding ASCII     # a hook just fired
 
@@ -351,7 +351,7 @@ try {
     Assert 'closing the window ends its process' ($p.WaitForExit(3000))
 
     # Wire the second folder and look again: the count, then the heartbeat's age.
-    Set-Content -LiteralPath (Join-Path $prof '.claude-work\settings.json') -Value '{"hooks":{"Stop":[{"command":"claude-glow\\glow.cmd done"}]}}' -Encoding ASCII
+    Set-Content -LiteralPath (Join-Path $prof '.claude-work\settings.json') -Value '{"hooks":{"Stop":[{"command":"C:\\Users\\test\\AppData\\Local\\claude-glow\\glow.cmd done"}]}}' -Encoding ASCII
     Set-Content -LiteralPath (Join-Path $sd 'heartbeat') -Value '' -Encoding ASCII
     $p = Start-Window
     $hwnd = Find-Window $p 3000
