@@ -6,6 +6,14 @@ An ambient glow on your screen edges that tells you when Claude Code is waiting 
   <img src="assets/hero.svg" width="100%" alt="A desktop with a terminal running Claude Code. When Claude asks for permission the screen edges glow orange and pulse slowly; after the answer the glow fades, and when Claude finishes the edges glow blue for a moment.">
 </p>
 
+**Install it** by pasting this into PowerShell. No admin rights needed, and it's running in a few seconds:
+
+```powershell
+irm https://raw.githubusercontent.com/m-zaman-khan/claude-glow-windows/main/install.ps1 | iex
+```
+
+Using Command Prompt, or want options? See [Install](#install).
+
 - **Orange** while Claude needs you: a permission prompt, a question, or an MCP server asking you something. It stays until you deal with it.
 - **Blue** for a few seconds when Claude has finished and its answer is ready.
 
@@ -16,8 +24,6 @@ Work in another window and still know the moment Claude needs you: no taskbar fl
 <p align="center">
   <img src="assets/glow-needs-you.png" width="100%" alt="A real screenshot: Claude Code asks for permission in a terminal and every edge of the screen glows orange.">
 </p>
-
-A Windows port of [noahkirsch/Claude-Code-Glow](https://github.com/noahkirsch/Claude-Code-Glow), which does the same on macOS.
 
 ## Requirements
 
