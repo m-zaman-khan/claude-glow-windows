@@ -5,7 +5,7 @@
 $ErrorActionPreference = 'Stop'
 $here = Join-Path (Split-Path -Parent $PSScriptRoot) 'src'
 $refs = if ($PSVersionTable.PSEdition -eq 'Core') {
-    @('System.Drawing.Primitives', 'System.Drawing.Common', 'System.Collections', 'System.Threading',
+    @('System.Drawing.Primitives', 'System.Drawing.Common', 'System.Collections', 'System.Threading', 'System.Threading.Thread',
       'System.Diagnostics.Process', 'System.Runtime.InteropServices', 'System.ComponentModel.Primitives',
       'System.Text.Encoding.CodePages', 'System.Text.Encoding.Extensions', 'System.Console', 'System.Text.RegularExpressions')
 } else { @('System.Drawing') }
