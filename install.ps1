@@ -20,6 +20,9 @@ param(
     # WSL distro to wire. Defaults to the default distro.
     [string] $WslDistro,
 
+    # Only re-wire the Claude Code hooks. The settings window's Fix it runs this.
+    [switch] $HooksOnly,
+
     # Where to download the sources from when this script is piped from the web.
     [string] $Repo   = 'm-zaman-khan/claude-glow-windows',
     [string] $Branch = 'main',
@@ -84,7 +87,7 @@ $bound = $PSBoundParameters
         $Path
     }
 
-    if (-not $StartedAt) {
+    if (-not $StartedAt -and -not $HooksOnly) {
         $esc = [char]27
         Write-Host ''
         if ($rich) { Write-Host "  $esc[38;2;224;120;47m$([char]0x25CF)$esc[0m " -NoNewline }
@@ -149,6 +152,7 @@ $bound = $PSBoundParameters
         if ($bound.NoAutoStart) { $argv += '-NoAutoStart' }
         if ($bound.Wsl)         { $argv += '-Wsl' }
         if ($bound.WslDistro)   { $argv += @('-WslDistro', $WslDistro) }
+        if ($bound.HooksOnly)   { $argv += '-HooksOnly' }
         & (Get-Process -Id $PID).Path @argv
         return
     }
@@ -165,6 +169,17 @@ $bound = $PSBoundParameters
     $description   = 'Screen-edge glow when Claude Code needs you'
 
     New-Item -ItemType Directory -Path $stateDir -Force | Out-Null
+
+    if ($HooksOnly) {
+        $cmd = Join-Path $stateDir 'glow.cmd'
+        if (-not (Test-Path -LiteralPath $cmd)) { $cmd = (Write-GlowLauncher -StateDir $stateDir).Cmd }
+        $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+        foreach ($settingsPath in @(Get-GlowSettingsPath)) {
+            if (Test-Path -LiteralPath $settingsPath) { Copy-Item -LiteralPath $settingsPath -Destination "$settingsPath.claude-glow-backup-$stamp" }
+            Write-GlowSettings -Settings (Merge-GlowHook -Settings (Read-GlowSettings -Path $settingsPath) -LauncherPath $cmd) -Path $settingsPath
+        }
+        return
+    }
 
     try {
         # "stopped" first so a hook firing mid-install can't revive the overlay, then
@@ -200,6 +215,7 @@ is disabled or damaged. Re-run with -Verbose to see the compiler output.
 
         Start-Step 'Launchers' 'writing'
         $launcher = Write-GlowLauncher -StateDir $stateDir
+        [IO.File]::WriteAllText((Join-Path $stateDir 'installer'), (Join-Path $here 'install.ps1'))
         Complete-Step 'glow.cmd, glow.sh'
 
         $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
