@@ -222,6 +222,10 @@ internal static partial class GlowSettings
 
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
+            // A hovered swatch is already in settings.ini, and a throttled
+            // save may be pending: closing keeps the chosen colour, like an
+            // outside click.
+            ClosePicker(true);
             refresh.Stop();
             anim.Stop();
             saveTimer.Stop();
@@ -314,7 +318,9 @@ internal static partial class GlowSettings
                 status.Sync();
                 preview.Sync();
             }
-            if (themed && dark == wantDark && glass == wantGlass && hc == wantHC) return;
+            // High Contrast colours can change without hc changing (one contrast
+            // theme to another), and the palette and the preview cache hold them.
+            if (themed && !hc && dark == wantDark && glass == wantGlass && hc == wantHC) return;
             themed = true; wantDark = dark; wantGlass = glass; wantHC = hc;
             ApplyMaterial(dark, glass, hc);
         }

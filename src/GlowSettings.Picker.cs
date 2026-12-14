@@ -323,7 +323,7 @@ internal static partial class GlowSettings
                                        0x3D9BFF, 0x22D3EE, 0x2DD4BF, 0x4ADE80, 0xA3E635, 0xB794F6 };
         static readonly string[] Names = { "Orange", "Amber", "Red", "Pink", "Coral", "Cream",
                                            "Blue", "Cyan", "Teal", "Green", "Lime", "Violet" };
-        internal readonly Color Value;
+        internal Color Value { get; private set; }
         readonly int index;
 
         internal PaletteSwatch(Window w, int i) : base(w, true)
@@ -446,7 +446,7 @@ internal static partial class GlowSettings
             W.PickerHexEdited(text);
         }
 
-        void Move(int at) { caret = Math.Max(0, Math.Min(at, text.Length)); all = false; Restart(); }
+        void MoveTo(int at) { caret = Math.Max(0, Math.Min(at, text.Length)); all = false; Restart(); }
 
         void Restart()
         {
@@ -479,7 +479,7 @@ internal static partial class GlowSettings
             int best = 0;
             for (int i = 1; i <= text.Length; i++)
                 if (Math.Abs(W.Measure(text.Substring(0, i), F.Mono) - x) < Math.Abs(W.Measure(text.Substring(0, best), F.Mono) - x)) best = i;
-            Move(best);
+            MoveTo(best);
         }
 
         protected override bool IsInputKey(Keys k)
@@ -508,10 +508,10 @@ internal static partial class GlowSettings
             }
             switch (e.KeyCode) {
                 case Keys.Enter: W.PickerDone(); return;
-                case Keys.Left: Move(all ? 0 : caret - 1); return;
-                case Keys.Right: Move(all ? text.Length : caret + 1); return;
-                case Keys.Home: Move(0); return;
-                case Keys.End: Move(text.Length); return;
+                case Keys.Left: MoveTo(all ? 0 : caret - 1); return;
+                case Keys.Right: MoveTo(all ? text.Length : caret + 1); return;
+                case Keys.Home: MoveTo(0); return;
+                case Keys.End: MoveTo(text.Length); return;
                 case Keys.Back:
                     if (all) Edit("", 0); else if (caret > 0) Edit(text.Remove(caret - 1, 1), caret - 1);
                     return;
@@ -585,7 +585,7 @@ internal static partial class GlowSettings
         }
 
         RectangleF Area { get { return L(8, 8, LW - 16, LH - 16); } }
-        PointF Handle { get { RectangleF a = Area; return new PointF(a.X + W.PickS * a.Width, a.Y + (1 - W.PickV) * a.Height); } }
+        PointF Knob { get { RectangleF a = Area; return new PointF(a.X + W.PickS * a.Width, a.Y + (1 - W.PickV) * a.Height); } }
 
         protected override bool Hits(Point p) { return false; }    // the press already chose
         protected override void Press(Point p) { Drag(p); }
@@ -627,7 +627,7 @@ internal static partial class GlowSettings
                     g.FillPath(b, p);
             }
             StrokeRound(g, Color.FromArgb(36, 255, 255, 255), a, r, Hair);
-            PointF h = Handle;
+            PointF h = Knob;
             Dot(g, Color.FromArgb(90, 0, 0, 0), h.X, h.Y + S, 9 * S);
             Circle(g, Color.FromArgb(250, 250, 250), h.X, h.Y, 7 * S, 2 * S);
             Circle(g, Color.FromArgb(64, 0, 0, 0), h.X, h.Y, 5.5f * S, S);
@@ -656,7 +656,7 @@ internal static partial class GlowSettings
 
         float TrackW { get { return LW - 2 * X0; } }
         RectangleF Track { get { return L(X0, (LH - 12) / 2, TrackW, 12); } }
-        PointF Handle { get { return new PointF((X0 + W.PickH / 360f * TrackW) * S, LH / 2 * S); } }
+        PointF Knob { get { return new PointF((X0 + W.PickH / 360f * TrackW) * S, LH / 2 * S); } }
 
         protected override bool Hits(Point p) { return false; }
         protected override void Press(Point p) { Drag(p); }
@@ -700,7 +700,7 @@ internal static partial class GlowSettings
                 g.FillPath(b, p);
             }
             StrokeRound(g, Color.FromArgb(36, 255, 255, 255), t, 6 * S, Hair);
-            PointF h = Handle;
+            PointF h = Knob;
             Dot(g, Color.FromArgb(90, 0, 0, 0), h.X, h.Y + S, 9 * S);
             Dot(g, FromHsv(W.PickH, 1, 1), h.X, h.Y, 7 * S);
             Circle(g, Color.FromArgb(250, 250, 250), h.X, h.Y, 7 * S, 2 * S);

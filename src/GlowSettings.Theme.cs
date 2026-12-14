@@ -101,7 +101,9 @@ internal static partial class GlowSettings
         static Font Make(string[] names, float px)
         {
             foreach (string n in names) {
-                Font f = new Font(n, px, FontStyle.Regular, GraphicsUnit.Pixel);
+                Font f;
+                try { f = new Font(n, px, FontStyle.Regular, GraphicsUnit.Pixel); }
+                catch (ArgumentException) { continue; }     // installed without a Regular face
                 if (string.Equals(f.Name, n, StringComparison.OrdinalIgnoreCase)) return f;
                 f.Dispose();
             }
