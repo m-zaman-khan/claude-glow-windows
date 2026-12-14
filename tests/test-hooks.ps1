@@ -607,6 +607,14 @@ try {
     Assert 'Copy-GlowUninstaller keeps uninstall.ps1 and its library' (
         (Test-Path -LiteralPath (Join-Path $keep 'uninstall.ps1')) -and (Test-Path -LiteralPath (Join-Path $keep 'scripts\hooks-lib.ps1')))
 } finally { Remove-Item -LiteralPath $keep -Recurse -Force -ErrorAction SilentlyContinue }
+# One version: GlowShared.cs, the changelog's newest entry and the installer's -Version agree.
+$root = Split-Path -Parent $PSScriptRoot
+$csVersion = [regex]::Match((Get-Content -LiteralPath (Join-Path $root 'src\GlowShared.cs') -Raw), 'const string Text = "([0-9]+\.[0-9]+\.[0-9]+)"').Groups[1].Value
+$logVersion = [regex]::Match((Get-Content -LiteralPath (Join-Path $root 'CHANGELOG.md') -Raw), '(?m)^## \[?([0-9]+\.[0-9]+\.[0-9]+)').Groups[1].Value
+Assert ("GlowShared.cs and CHANGELOG.md agree on the version ({0} / {1})" -f $csVersion, $logVersion) ($csVersion -and $csVersion -eq $logVersion)
+$installAst = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $root 'install.ps1'), [ref]$null, [ref]$null)
+Assert 'install.ps1 takes -Version, to pin a release' (
+    @($installAst.ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -eq 'Version' }).Count -eq 1)
 $uninstallAst = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path (Split-Path -Parent $PSScriptRoot) 'uninstall.ps1'), [ref]$null, [ref]$null)
 Assert 'uninstall.ps1 takes -Wait, to stay open when started from the app' (
     @($uninstallAst.ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -eq 'Wait' }).Count -eq 1)
@@ -667,6 +675,8 @@ try {
         'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\Users\test user\AppData\Local\claude-glow\uninstall.ps1"')
     Assert '  InstallLocation is the state dir'               ($u -and $u.GetValue('InstallLocation') -eq $state)
     Assert '  no Modify or Repair buttons'                    ($u -and $u.GetValue('NoModify') -eq 1 -and $u.GetValue('NoRepair') -eq 1)
+    Register-GlowUninstallEntry -ExePath $fakeExe -StateDir $state -UninstallRoot $classes -Version '1.2.3'
+    Assert '  DisplayVersion is the version it was given'    ((Get-Item -LiteralPath $entry).GetValue('DisplayVersion') -eq '1.2.3')
     Unregister-GlowUninstallEntry -UninstallRoot $classes
     Assert 'Unregister-GlowUninstallEntry removes it'         (-not (Test-Path -LiteralPath $entry))
     $threw = $false; try { Unregister-GlowUninstallEntry -UninstallRoot $classes } catch { $threw = $true }

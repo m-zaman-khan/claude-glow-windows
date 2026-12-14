@@ -25,6 +25,9 @@ using Microsoft.Win32;
 [assembly: AssemblyProduct("Claude Code Glow")]
 [assembly: AssemblyDescription("Screen-edge glow when Claude Code needs you")]
 [assembly: AssemblyCompany("claude-glow")]
+[assembly: AssemblyVersion(GlowVersion.Text + ".0")]
+[assembly: AssemblyFileVersion(GlowVersion.Text + ".0")]
+[assembly: AssemblyInformationalVersion(GlowVersion.Text)]
 
 static class Glow
 {
@@ -293,8 +296,8 @@ static class Glow
         try {
             if (File.Exists(_logPath) && new FileInfo(_logPath).Length > 1024 * 1024) File.WriteAllText(_logPath, "");
         } catch { }
-        Log(string.Format(CultureInfo.InvariantCulture, "start   pid {0}  {1}  (native{2})",
-            Process.GetCurrentProcess().Id, Describe(_cfg), revived ? ", revived" : ""));
+        Log(string.Format(CultureInfo.InvariantCulture, "start   v{0}  pid {1}  {2}  (native{3})",
+            GlowVersion.Text, Process.GetCurrentProcess().Id, Describe(_cfg), revived ? ", revived" : ""));
         Log(string.Format(CultureInfo.InvariantCulture,
             "        grace {0}ms; a finished turn shows for {1}ms, a block stays until dealt with",
             _cfg.GraceMs, _cfg.DoneTtlMs));

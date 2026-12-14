@@ -408,6 +408,8 @@ internal static partial class GlowSettings
                 N.AppendMenu(menu, 0, (IntPtr)2, "Reset to defaults\u2026");
                 N.AppendMenu(menu, 0x0800 /* MF_SEPARATOR */, IntPtr.Zero, null);
                 N.AppendMenu(menu, 0, (IntPtr)3, "Uninstall Claude Code Glow\u2026");
+                N.AppendMenu(menu, 0x0800 /* MF_SEPARATOR */, IntPtr.Zero, null);
+                N.AppendMenu(menu, 0x0001 /* MF_GRAYED */, (IntPtr)4, "Version " + GlowVersion.Text);
                 N.DarkMenus();
                 Point at = moreBtn.PointToScreen(new Point(moreBtn.Width - Px(3 * S), Px(3 * S)));
                 int cmd = N.TrackPopupMenuEx(menu, 0x0100 | 0x0008 | 0x0020 /* RETURNCMD | RIGHTALIGN | BOTTOMALIGN */, at.X, at.Y, Handle, IntPtr.Zero);

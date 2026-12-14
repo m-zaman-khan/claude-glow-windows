@@ -13,6 +13,12 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 
+// The release version. Bump it together with CHANGELOG.md; the tag is "v" + Text.
+public static class GlowVersion
+{
+    public const string Text = "1.0.0";
+}
+
 public static class GlowArgs
 {
     static bool IsSwitch(string a) { return !string.IsNullOrEmpty(a) && (a[0] == '-' || a[0] == '/'); }

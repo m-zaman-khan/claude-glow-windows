@@ -329,6 +329,7 @@ function Register-GlowUninstallEntry {
     param(
         [Parameter(Mandatory)] [string] $ExePath,
         [Parameter(Mandatory)] [string] $StateDir,
+        [string] $Version,
         [string] $UninstallRoot = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall'
     )
     $key = "$UninstallRoot\ClaudeCodeGlow"
@@ -340,6 +341,7 @@ function Register-GlowUninstallEntry {
         UninstallString = "$run -Wait"; QuietUninstallString = $run
         URLInfoAbout = 'https://github.com/m-zaman-khan/claude-glow-windows'
     }
+    if ($Version) { $strings.DisplayVersion = $Version }
     foreach ($n in $strings.Keys) { New-ItemProperty -LiteralPath $key -Name $n -PropertyType String -Value $strings[$n] -Force | Out-Null }
     foreach ($n in 'NoModify', 'NoRepair') { New-ItemProperty -LiteralPath $key -Name $n -PropertyType DWord -Value 1 -Force | Out-Null }
     $kb = [int][Math]::Ceiling(((Get-Item -LiteralPath $ExePath -ErrorAction SilentlyContinue).Length + 0) / 1KB)

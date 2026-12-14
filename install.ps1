@@ -27,6 +27,10 @@ param(
     [string] $Repo   = 'm-zaman-khan/claude-glow-windows',
     [string] $Branch = 'main',
 
+    # A release to install, like 1.0.0. Piped from the web, the latest release
+    # is installed by default (or -Branch, when given).
+    [string] $Version,
+
     [Parameter(DontShow)] [long] $StartedAt
 )
 
@@ -107,12 +111,27 @@ $bound = $PSBoundParameters
         $tmp = Join-Path $env:TEMP ('claude-glow-' + [Guid]::NewGuid().ToString('N'))
         $zip = "$tmp.zip"
         try {
-            Start-Step 'Download' "$Repo@$Branch"
-            $req = [Net.HttpWebRequest]::Create("https://github.com/$Repo/archive/refs/heads/$Branch.zip")
+            Start-Step 'Download' $Repo
+            # The latest release unless a version or a branch was asked for; a repo
+            # with no release yet falls back to the branch.
+            $ref = "refs/heads/$Branch"; $what = $Branch
+            if ($Version) { $what = 'v' + $Version.TrimStart('v'); $ref = "refs/tags/$what" }
+            elseif (-not $bound.ContainsKey('Branch')) {
+                try {
+                    $probe = [Net.HttpWebRequest]::Create("https://github.com/$Repo/releases/latest")
+                    $probe.AllowAutoRedirect = $false
+                    $probe.UserAgent = 'claude-glow-installer'
+                    $r = $probe.GetResponse()
+                    try { $loc = $r.Headers['Location'] } finally { $r.Dispose() }
+                    if ($loc -match '/releases/tag/([^/?#]+)$') { $what = $Matches[1]; $ref = "refs/tags/$what" }
+                } catch { }
+            }
+            Update-Step "$Repo $what"
+            $req = [Net.HttpWebRequest]::Create("https://github.com/$Repo/archive/$ref.zip")
             $req.UserAgent = 'claude-glow-installer'
             try { $res = $req.GetResponse() }
             catch [Net.WebException] {
-                if ($_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 404) { throw "Not found on GitHub: $Repo, branch $Branch." }
+                if ($_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 404) { throw "Not found on GitHub: $Repo $what." }
                 throw "Could not reach GitHub: $($_.Exception.Message)"
             }
             try {
@@ -124,8 +143,8 @@ $bound = $PSBoundParameters
                     while (($n = $in.Read($buf, 0, $buf.Length)) -gt 0) {
                         $out.Write($buf, 0, $n)
                         $got += $n
-                        if ($res.ContentLength -gt 0) { Update-Step ('{0}@{1}  {2:N0} / {3:N0} KB' -f $Repo, $Branch, ($got / 1KB), ($res.ContentLength / 1KB)) }
-                        else                          { Update-Step ('{0}@{1}  {2:N0} KB' -f $Repo, $Branch, ($got / 1KB)) }
+                        if ($res.ContentLength -gt 0) { Update-Step ('{0} {1}  {2:N0} / {3:N0} KB' -f $Repo, $what, ($got / 1KB), ($res.ContentLength / 1KB)) }
+                        else                          { Update-Step ('{0} {1}  {2:N0} KB' -f $Repo, $what, ($got / 1KB)) }
                     }
                 } finally { $out.Dispose() }
             } finally { $res.Dispose() }
@@ -140,7 +159,7 @@ $bound = $PSBoundParameters
             Remove-Item -LiteralPath $app -Recurse -Force -ErrorAction SilentlyContinue
             New-Item -ItemType Directory -Path $app -Force | Out-Null
             Copy-Item -Path (Join-Path $src.FullName '*') -Destination $app -Recurse -Force
-            Complete-Step ('{0}@{1}  {2:N0} KB' -f $Repo, $Branch, ($got / 1KB))
+            Complete-Step ('{0} {1}  {2:N0} KB' -f $Repo, $what, ($got / 1KB))
         } catch {
             Write-Failure $_
             return
@@ -204,7 +223,8 @@ is disabled or damaged. Re-run with -Verbose to see the compiler output.
         if ($before -and (Get-Item -LiteralPath $glowExe).LastWriteTimeUtc -eq $before) {
             throw "Could not replace $glowExe - something still has it open (an elevated copy of the overlay?). Close it and run the installer again."
         }
-        Complete-Step ('Glow.exe  {0:N0} KB' -f ((Get-Item -LiteralPath $exe).Length / 1KB))
+        $version = (Get-Item -LiteralPath $exe).VersionInfo.ProductVersion
+        Complete-Step ('Glow.exe {0}  {1:N0} KB' -f $version, ((Get-Item -LiteralPath $exe).Length / 1KB))
 
         Start-Step 'Toasts' 'registering'
         $toastIcon = Join-Path $stateDir 'glow.png'
@@ -256,7 +276,7 @@ is disabled or damaged. Re-run with -Verbose to see the compiler output.
 
         Start-Step 'Apps list' 'Windows Settings'
         Copy-GlowUninstaller -SourceRoot $here -StateDir $stateDir
-        Register-GlowUninstallEntry -ExePath $exe -StateDir $stateDir
+        Register-GlowUninstallEntry -ExePath $exe -StateDir $stateDir -Version $version
         Complete-Step 'uninstall from Windows Settings > Apps'
 
         Start-Step 'Autostart' 'Startup folder'
