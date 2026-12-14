@@ -36,8 +36,10 @@ internal static partial class GlowSettings
             hexField.SetText(GlowConfig.Hex(PickCur), false);
             GlowConfig d = new GlowConfig();
             resetBtn.Set(GlassButton.Kind.Link, null, "Reset to " + GlowConfig.Hex(kind == WaitKind.Done ? d.DoneColor : d.BlockedColor), ResetColour);
-            pickPanel.AccessibleName = "Choose the colour for " + KindLabel[kind == WaitKind.Done ? 1 : 0];
-            seg.SelectKind(kind);       // the in-window preview shows the colour being edited
+            pickPanel.AccessibleName = "Choose the colour for" + KindFor[kind == WaitKind.Done ? 1 : 0];
+            PreviewKind = kind;         // the in-window preview shows the colour being edited
+            preview.Sync();
+            Invalidate(R(24, captionY, 292, 24));
             SyncPicker(false);
             DoLayout();
             Row(kind).Opened(true);
@@ -68,7 +70,7 @@ internal static partial class GlowSettings
 
         internal void PickerDone() { ClosePicker(true); }
 
-        SwatchRow Row(WaitKind k) { return k == WaitKind.Done ? swDone : swBlocked; }
+        ColourButton Row(WaitKind k) { return colour[k == WaitKind.Done ? 1 : 0]; }
         Color KindColor(WaitKind k) { return k == WaitKind.Done ? Cfg.DoneColor : Cfg.BlockedColor; }
         void SetKindColor(WaitKind k, Color c) { if (k == WaitKind.Done) Cfg.DoneColor = c; else Cfg.BlockedColor = c; }
 
@@ -162,6 +164,7 @@ internal static partial class GlowSettings
         protected override bool ProcessDialogKey(Keys keyData)
         {
             if (PickActive && keyData == Keys.Escape) { ClosePicker(false); return true; }
+            if (confirmingReset && keyData == Keys.Escape) { CancelReset(); return true; }
             return base.ProcessDialogKey(keyData);
         }
 

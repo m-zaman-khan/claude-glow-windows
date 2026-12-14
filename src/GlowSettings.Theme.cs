@@ -58,21 +58,25 @@ internal static partial class GlowSettings
         }
     }
 
-    // Windows 11 families first, Windows 10 ones after. Sizes are 96-dpi px, times s.
+    // The Windows 11 type ramp: 20 and 16 px display semibold, 14 px text,
+    // 12 px captions in the Small optical size. Windows 11 families first,
+    // Windows 10 ones after. Sizes are 96-dpi px, times s.
     sealed class Fonts : IDisposable
     {
-        internal readonly Font Title, Label, Button, Hint, HintLink, Mono, Ic9, Ic10, Ic12, Ic13;
+        internal readonly Font Title, Group, Label, Button, Hint, HintLink, Caption, Mono, Ic9, Ic10, Ic12, Ic13;
 
         internal Fonts(float s)
         {
             string[] display = { "Segoe UI Variable Display Semib", "Segoe UI Semibold" };
             string[] text    = { "Segoe UI Variable Text", "Segoe UI" };
             string[] strong  = { "Segoe UI Variable Text Semibold", "Segoe UI Semibold" };
+            string[] small   = { "Segoe UI Variable Small", "Segoe UI" };
             string[] mono    = { "Cascadia Mono", "Consolas" };
             string[] icons   = { "Segoe Fluent Icons", "Segoe MDL2 Assets" };
-            Title = Make(display, 15 * s);
-            Label = Make(strong, 14 * s); Button = Make(strong, 13 * s);
-            Hint = Make(text, 13 * s); HintLink = new Font(Hint, FontStyle.Underline);
+            Title = Make(display, 20 * s); Group = Make(display, 16 * s);
+            Label = Make(strong, 14 * s); Button = Make(strong, 14 * s);
+            Hint = Make(text, 14 * s); HintLink = new Font(Hint, FontStyle.Underline);
+            Caption = Make(small, 12 * s);
             Mono = Make(mono, 12.5f * s);
             Ic9 = Make(icons, 9 * s); Ic10 = Make(icons, 10 * s); Ic12 = Make(icons, 12 * s); Ic13 = Make(icons, 13 * s);
         }
@@ -92,7 +96,7 @@ internal static partial class GlowSettings
 
         public void Dispose()
         {
-            foreach (Font f in new Font[] { Title, Label, Button, Hint, HintLink, Mono, Ic9, Ic10, Ic12, Ic13 }) f.Dispose();
+            foreach (Font f in new Font[] { Title, Group, Label, Button, Hint, HintLink, Caption, Mono, Ic9, Ic10, Ic12, Ic13 }) f.Dispose();
         }
     }
 }

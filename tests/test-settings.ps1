@@ -48,14 +48,16 @@ try {
     $FontsT = $GS.GetNestedType('Fonts', [Reflection.BindingFlags]'NonPublic')
     $fonts = [Activator]::CreateInstance($FontsT, $ni, $null, [object[]]@([single]1), $null)
     function Font-Of([string] $n) { $FontsT.GetField($n, $ni).GetValue($fonts) }
-    $title = Font-Of 'Title'; $label = Font-Of 'Label'; $hint = Font-Of 'Hint'; $mono = Font-Of 'Mono'
-    Assert ("section titles: 15 px semibold display ({0} {1})" -f $title.Name, $title.Size) ($title.Size -eq 15 -and $title.Name -match 'Display Semib|Semibold')
+    $title = Font-Of 'Title'; $group = Font-Of 'Group'; $label = Font-Of 'Label'; $hint = Font-Of 'Hint'; $cap = Font-Of 'Caption'; $mono = Font-Of 'Mono'
+    Assert ("the status: 20 px semibold display ({0} {1})" -f $title.Name, $title.Size)    ($title.Size -eq 20 -and $title.Name -match 'Display Semib|Semibold')
+    Assert ("group titles: 16 px semibold display ({0} {1})" -f $group.Name, $group.Size)  ($group.Size -eq 16 -and $group.Name -match 'Display Semib|Semibold')
     Assert ("labels: 14 px semibold ({0} {1})" -f $label.Name, $label.Size)                ($label.Size -eq 14 -and $label.Name -match 'Semibold')
-    Assert ("hints: 13 px regular ({0} {1})" -f $hint.Name, $hint.Size)                    ($hint.Size -eq 13 -and $hint.Name -notmatch 'Semib')
+    Assert ("text: 14 px regular ({0} {1})" -f $hint.Name, $hint.Size)                     ($hint.Size -eq 14 -and $hint.Name -notmatch 'Semib')
+    Assert ("captions: 12 px, the Small optical size ({0} {1})" -f $cap.Name, $cap.Size)   ($cap.Size -eq 12 -and $cap.Name -match 'Variable Small|^Segoe UI$')
     Assert ("numbers: Cascadia Mono 12.5 px ({0} {1})" -f $mono.Name, $mono.Size)          ($mono.Size -eq 12.5 -and $mono.Name -match 'Cascadia Mono|Consolas')
     $sizes = @($FontsT.GetFields($ni) | Where-Object { $_.FieldType -eq [Drawing.Font] -and $_.Name -notlike 'Ic*' } |
                ForEach-Object { $_.GetValue($fonts).Size } | Sort-Object -Unique)
-    Assert ("no text outside the scale (sizes: {0})" -f ($sizes -join ', ')) (@($sizes | Where-Object { $_ -notin 12.5, 13, 14, 15 }).Count -eq 0)
+    Assert ("no text outside the Windows 11 ramp (sizes: {0})" -f ($sizes -join ', ')) (@($sizes | Where-Object { $_ -notin 12, 12.5, 14, 16, 20 }).Count -eq 0)
     $fonts.Dispose()
     $PalT = $GS.GetNestedType('Palette', [Reflection.BindingFlags]'NonPublic')
     function Hex($pal, [string] $n) { $c = $PalT.GetField($n, $ni).GetValue($pal); '{0:X2}{1:X2}{2:X2}' -f $c.R, $c.G, $c.B }
@@ -212,8 +214,15 @@ try {
         }
     }
 
-    $pulse = Get-Accessible $hwnd 'Slow pulse while blocked'
-    Assert 'the pulse toggle is exposed by name, as a check button' ($null -ne $pulse -and (Acc $pulse 'accRole') -eq 44)
+    Write-Host 'status'
+    # No overlay runs on the test's state dir, so it reads as off.
+    Assert 'the status says Off, with Turn on'          ((Test-Shown $hwnd 'Off') -and (Test-Shown $hwnd 'Turn on'))
+    Assert 'and nothing to pause'                       (-not (Test-Shown $hwnd 'Pause for 1 hour'))
+    Assert 'and no separate preview colour switch'      ($null -eq (Find-Child $hwnd 'Preview colour'))
+    Assert 'More holds the log and reset'               (Test-Shown $hwnd 'More')
+
+    $pulse = Get-Accessible $hwnd 'Pulse slowly'
+    Assert 'the pulse switch is exposed by name, as a check button' ($null -ne $pulse -and (Acc $pulse 'accRole') -eq 44)
     if ($pulse) {
         Remove-Item -LiteralPath (Join-Path $sd 'preview') -ErrorAction SilentlyContinue
         Acc $pulse 'accDoDefaultAction' 'InvokeMethod' | Out-Null
@@ -226,51 +235,68 @@ try {
         Start-Sleep -Milliseconds 300
         Remove-Item -LiteralPath (Join-Path $sd 'preview') -ErrorAction SilentlyContinue
     }
-    $slider = Get-Accessible $hwnd 'Intensity'
-    Assert 'the intensity slider reports its value (55%)' ($null -ne $slider -and (Acc $slider 'accValue') -eq '55%')
+    Write-Host 'glow appearance'
+    $fold = Get-Accessible $hwnd 'Glow appearance'
+    Assert 'Glow appearance starts collapsed'           ($null -ne $fold -and ((Acc $fold 'accState') -band 0x400) -ne 0)
+    Assert 'with its sliders out of sight'              (-not (Test-Shown $hwnd 'Brightness'))
+    if ($fold) {
+        Acc $fold 'accDoDefaultAction' 'InvokeMethod' | Out-Null
+        Start-Sleep -Milliseconds 300
+        $slider = Get-Accessible $hwnd 'Brightness'
+        Assert 'opening it shows Brightness at 55%'     ((Test-Shown $hwnd 'Brightness') -and (Acc $slider 'accValue') -eq '55%')
+        $wid = Get-Accessible $hwnd 'Width'
+        Assert 'and Width in words (Medium)'            ($null -ne $wid -and (Acc $wid 'accValue') -eq 'Medium')
+        Acc $fold 'accDoDefaultAction' 'InvokeMethod' | Out-Null
+        Start-Sleep -Milliseconds 300
+        Assert 'and closing it hides them again'        (-not (Test-Shown $hwnd 'Brightness'))
+    }
 
-    $ph = Get-LogicalHeight $hwnd 'Slow pulse while blocked'
+    $ph = Get-LogicalHeight $hwnd 'Pulse slowly'
     $sh = Get-LogicalHeight $hwnd 'Start with Windows'
-    Assert ("toggle rows are at least 54 px tall (pulse {0:N0}, start with Windows {1:N0})" -f $ph, $sh) ($ph -ge 54 -and $sh -ge 54)
+    Assert ("switch rows are at least 36 px tall (pulse {0:N0}, start with Windows {1:N0})" -f $ph, $sh) ($ph -ge 36 -and $sh -ge 36)
 
     # The ini starts with the defaults plus toastDone=true.
     Write-Host 'alerts'
     $expect = [ordered]@{
-        'Glow when Claude is blocked' = $true;  'Sound when Claude is blocked' = $false;  'Toast when Claude is blocked' = $false
-        'Glow when an answer is ready' = $true; 'Sound when an answer is ready' = $false; 'Toast when an answer is ready' = $true
+        'Light up screen edges when Claude needs you' = $true;      'Play a sound when Claude needs you' = $false;      'Show a notification when Claude needs you' = $false
+        'Light up screen edges when Claude has finished' = $true;   'Play a sound when Claude has finished' = $false;   'Show a notification when Claude has finished' = $true
     }
     $chip = @{}
     foreach ($n in $expect.Keys) { $chip[$n] = Get-Accessible $hwnd $n }
-    Assert 'all six chips are exposed by name, as check buttons' (
+    Assert 'all six switches are exposed by name, as check buttons' (
         @($expect.Keys | Where-Object { $null -eq $chip[$_] -or (Acc $chip[$_] 'accRole') -ne 44 }).Count -eq 0)
     function Is-Checked([string] $n) { $chip[$n] -and ((Acc $chip[$n] 'accState') -band 0x10) -ne 0 }
     Assert 'each reads checked exactly when its channel is on' (
         @($expect.Keys | Where-Object { (Is-Checked $_) -ne $expect[$_] }).Count -eq 0)
     function Toggle([string] $n) { Acc $chip[$n] 'accDoDefaultAction' 'InvokeMethod' | Out-Null; Start-Sleep -Milliseconds 300 }
 
-    if ($chip['Glow when Claude is blocked']) {
-        Toggle 'Glow when Claude is blocked'
-        Assert 'Glow off for blocked writes glowBlocked=false'  ((Get-Ini) -match '(?m)^glowBlocked=false\s*$')
-        Assert 'and the chip reads unchecked'                   (-not (Is-Checked 'Glow when Claude is blocked'))
-        Toggle 'Glow when Claude is blocked'
-        Assert 'Glow back on writes glowBlocked=true'           ((Get-Ini) -match '(?m)^glowBlocked=true\s*$')
+    $edges = 'Light up screen edges when Claude needs you'
+    if ($chip[$edges]) {
+        Toggle $edges
+        Assert 'edges off for needs-you writes glowBlocked=false' ((Get-Ini) -match '(?m)^glowBlocked=false\s*$')
+        Assert 'and the switch reads unchecked'                   (-not (Is-Checked $edges))
+        Assert 'and Pulse slowly goes with it'                    (-not (Test-Shown $hwnd 'Pulse slowly'))
+        Toggle $edges
+        Assert 'edges back on writes glowBlocked=true'            ((Get-Ini) -match '(?m)^glowBlocked=true\s*$')
+        Assert 'and brings Pulse slowly back'                     (Test-Shown $hwnd 'Pulse slowly')
         Remove-Item -LiteralPath (Join-Path $sd 'preview') -ErrorAction SilentlyContinue
     }
 
-    $warnDone = 'Answers will arrive silently. Turn one on if you want to know.'
-    $warnBlocked = "You won't be told when Claude is blocked."
+    $warnDone = "You won't be told when Claude has finished."
+    $warnBlocked = "You won't be told when Claude needs you."
     Assert 'no warning while every kind has a channel on' (-not (Test-Shown $hwnd $warnDone) -and -not (Test-Shown $hwnd $warnBlocked))
-    if ($chip['Glow when an answer is ready'] -and $chip['Toast when an answer is ready']) {
-        Toggle 'Glow when an answer is ready'
-        Assert 'Glow off for answers writes glowDone=false'     ((Get-Ini) -match '(?m)^glowDone=false\s*$')
-        Assert 'no warning while Toast is still on'             (-not (Test-Shown $hwnd $warnDone))
-        Toggle 'Toast when an answer is ready'
-        Assert 'Toast off for answers writes toastDone=false'   ((Get-Ini) -match '(?m)^toastDone=false\s*$')
+    $doneEdges = 'Light up screen edges when Claude has finished'; $doneNote = 'Show a notification when Claude has finished'
+    if ($chip[$doneEdges] -and $chip[$doneNote]) {
+        Toggle $doneEdges
+        Assert 'edges off for finished writes glowDone=false'   ((Get-Ini) -match '(?m)^glowDone=false\s*$')
+        Assert 'no warning while the notification is still on' (-not (Test-Shown $hwnd $warnDone))
+        Toggle $doneNote
+        Assert 'notification off writes toastDone=false'        ((Get-Ini) -match '(?m)^toastDone=false\s*$')
         $w = Get-Accessible $hwnd $warnDone
         Assert 'all three off: the warning shows'               (Test-Shown $hwnd $warnDone)
         Assert 'as static text'                                 ($null -ne $w -and (Acc $w 'accRole') -eq 41)
         Assert 'only for that kind'                             (-not (Test-Shown $hwnd $warnBlocked))
-        Toggle 'Glow when an answer is ready'
+        Toggle $doneEdges
         Assert 'turning one back on hides it'                   (-not (Test-Shown $hwnd $warnDone))
         Remove-Item -LiteralPath (Join-Path $sd 'preview') -ErrorAction SilentlyContinue
     }
@@ -282,13 +308,13 @@ try {
     function Press-Esc([IntPtr] $h) { [V.S]::PostMessage($h, 0x100, [IntPtr]0x1B, [IntPtr]0) | Out-Null; [V.S]::PostMessage($h, 0x101, [IntPtr]0x1B, [IntPtr]0) | Out-Null; Start-Sleep -Milliseconds 500 }
     function Set-Value($o, [string] $v) { [__ComObject].InvokeMember('accValue', 'SetProperty', $null, $o, @(0, $v)) | Out-Null; Start-Sleep -Milliseconds 300 }
     $orig = Blocked-Colour
-    $row = Get-Accessible $hwnd 'Claude is blocked colour'
+    $row = Get-Accessible $hwnd 'Colour for when Claude needs you'
     Assert ("the blocked colour starts at #FF7300 ({0})" -f $orig) ($orig -eq '#FF7300')
     if ($row) {
         Acc $row 'accDoDefaultAction' 'InvokeMethod' | Out-Null
         Start-Sleep -Milliseconds 600
-        $dlg = Get-Accessible $hwnd 'Choose the colour for Claude is blocked'
-        Assert 'opening the row shows its picker, as a dialog' ((Test-Shown $hwnd 'Choose the colour for Claude is blocked') -and (Acc $dlg 'accRole') -eq 18)
+        $dlg = Get-Accessible $hwnd 'Choose the colour for when Claude needs you'
+        Assert 'opening the row shows its picker, as a dialog' ((Test-Shown $hwnd 'Choose the colour for when Claude needs you') -and (Acc $dlg 'accRole') -eq 18)
         Assert 'and the row reads expanded'                     (((Acc $row 'accState') -band 0x200) -ne 0)
         $sw = @(Find-Shown $hwnd '* #??????' | Where-Object { (Acc $_.O 'accRole') -eq 45 })
         Assert ("12 swatches, radio buttons named by colour and hex ({0})" -f $sw.Count) ($sw.Count -eq 12)
@@ -367,10 +393,11 @@ try {
     }
 
     Write-Host 'health line'
-    $health = Get-Accessible $hwnd 'Not wired:*'
-    Assert 'an unwired folder is named, as static text' ($null -ne $health -and (Acc $health 'accRole') -eq 41)
+    $health = Get-Accessible $hwnd 'Not connected to Claude Code*'
+    Assert 'an unwired folder reads "Not connected", as static text' ($null -ne $health -and (Acc $health 'accRole') -eq 41)
+    Assert 'with Fix it in place of install.ps1'                    ((Test-Shown $hwnd 'Fix it') -and -not (Test-Shown $hwnd '*install.ps1*'))
     if ($health) {
-        Assert 'by its leaf name, with what to do'  ((Acc $health 'accName') -like 'Not wired: .claude-work * run install.ps1 again')
+        Assert 'naming the folder by its leaf name'  ((Acc $health 'accName') -like '*.claude-work*')
         $why = Acc $health 'accDescription'
         Assert 'the description lists each full path, wired or not' (
             $why -like ('*' + (Join-Path $prof '.claude') + ' * wired*') -and
@@ -397,12 +424,12 @@ try {
     $p = Start-Window
     $hwnd = Find-Window $p 3000
     Start-Sleep -Milliseconds 300
-    $health = Get-Accessible $hwnd 'Hooks wired*'
-    Assert 'all wired: "Hooks wired in 2 folders"'       ($null -ne $health -and (Acc $health 'accName') -like 'Hooks wired in 2 folders * last signal *')
-    Assert 'a fresh heartbeat reads "last signal just now"' ($null -ne $health -and (Acc $health 'accName') -like '*last signal just now')
+    $health = Get-Accessible $hwnd 'Connected to Claude Code'
+    Assert 'all wired: "Connected to Claude Code"'          ($null -ne $health -and -not (Test-Shown $hwnd 'Fix it'))
+    Assert 'details: 2 folders, last signal just now'      ($null -ne $health -and (Acc $health 'accDescription') -like '*2 folders*last signal just now*')
     [IO.File]::SetLastWriteTimeUtc((Join-Path $sd 'heartbeat'), [DateTime]::UtcNow.AddMinutes(-3).AddSeconds(-5))
     Start-Sleep -Milliseconds 1500      # the ~1 s status refresh re-reads the heartbeat
-    Assert 'one 3 minutes old reads "last signal 3 min ago"' ($null -ne $health -and (Acc $health 'accName') -like '*last signal 3 min ago')
+    Assert 'one 3 minutes old reads "last signal 3 min ago"' ($null -ne $health -and (Acc $health 'accDescription') -like '*last signal 3 min ago*')
     [void]$p.CloseMainWindow()
     [void]$p.WaitForExit(3000)
 

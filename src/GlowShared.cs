@@ -217,6 +217,8 @@ public static class GlowPaths
     public static string Sessions(string sd) { return Path.Combine(sd, "sessions"); }
     public static string Settings(string sd) { return Path.Combine(sd, "settings.ini"); }
     public static string Stopped(string sd)  { return Path.Combine(sd, "stopped"); }
+    // The install.ps1 that set this state dir up; Fix it re-runs its hook wiring.
+    public static string Installer(string sd) { return Path.Combine(sd, "installer"); }
     public static string Paused(string sd)   { return Path.Combine(sd, "paused"); }
     public static string Preview(string sd)  { return Path.Combine(sd, "preview"); }
     public static string Flag(string sd)     { return Path.Combine(sd, "glow"); }

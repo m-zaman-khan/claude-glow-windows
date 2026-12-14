@@ -3,6 +3,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Drawing;
 using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -18,7 +19,7 @@ internal static partial class GlowSettings
             DateTime now = DateTime.UtcNow;
             bool running = GlowState.IsOverlayRunning(Sd);
             St s;
-            string head, meta = "";
+            string head, text = "", detail = "";
             pausedUntil = null;
             if (running) {
                 startingSince = DateTime.MinValue;
@@ -26,11 +27,14 @@ internal static partial class GlowSettings
                 if (pausedUntil.HasValue) {
                     s = St.Paused;
                     head = "Paused until " + Hm(pausedUntil.Value);
-                    meta = Math.Max(1, (int)Math.Ceiling((pausedUntil.Value - now).TotalMinutes)) + " min left";
+                    text = "No glow, sound or notifications until then.";
+                    detail = Math.Max(1, (int)Math.Ceiling((pausedUntil.Value - now).TotalMinutes)) + " min left";
                 } else {
                     s = St.Running;
-                    head = "Running";
-                    meta = RunningMeta();
+                    head = "On";
+                    text = "Your screen glows when Claude needs you.";
+                    string meta = RunningMeta();
+                    detail = meta.Length > 0 ? "Running " + meta : "";
                 }
             } else if (startingSince != DateTime.MinValue && (now - startingSince).TotalSeconds < 5) {
                 s = St.Starting;
@@ -38,18 +42,21 @@ internal static partial class GlowSettings
             } else {
                 if (startingSince != DateTime.MinValue) {
                     startingSince = DateTime.MinValue;
-                    ShowError("Couldn't start: Glow.exe closed straight after launch.");
+                    ShowError("Couldn't turn it on: Glow.exe closed straight after launch.");
                 }
                 s = St.Stopped;
-                head = "Stopped";
-                try { if (GlowState.IsStopped(Sd)) meta = "since " + Hm(File.GetLastWriteTimeUtc(GlowPaths.Stopped(Sd))); } catch (Exception) { }
+                head = "Off";
+                text = "Your screen won't glow.";
+                try { if (GlowState.IsStopped(Sd)) detail = "Turned off at " + Hm(File.GetLastWriteTimeUtc(GlowPaths.Stopped(Sd))); } catch (Exception) { }
             }
-            status.Set(s, head, meta);
+            status.Set(s, head, detail);
+            bool relayout = text != statusText;
+            statusText = text;
             if (s != st) {
                 if (s == St.Running || s == St.Paused) ClearError(null);
                 st = s;
                 ApplyState();
-            }
+            } else if (relayout) DoLayout();
             refresh.Interval = s == St.Starting ? 250 : 1000;
             RefreshWaiting(now);
             RefreshHealth(now);
@@ -68,11 +75,19 @@ internal static partial class GlowSettings
             SyncAlerts();
         }
 
-        // Chips follow the config; a kind with every channel off says so in
-        // place of its hint; the toast note stands in for the help line.
+        // The switches follow the config; a group with every alert off says so
+        // in place of its caption; Pulse slowly shows only with the glow on.
+        bool pulseLaidOut = true;
+
         void SyncAlerts()
         {
-            foreach (AlertChip c in chips) c.Sync();
+            for (int k = 0; k < 2; k++) {
+                WaitKind kind = k == 0 ? WaitKind.Blocked : WaitKind.Done;
+                edges[k].SetOn(Channel(kind, 0));
+                sound[k].SetOn(Channel(kind, 1));
+                notify[k].SetOn(Channel(kind, 2));
+            }
+            pulse.SetOn(Cfg.Pulse);
             bool note = (Cfg.ToastBlocked || Cfg.ToastDone) && toastIssue != null;
             bool wb = !Cfg.GlowBlocked && !Cfg.SoundBlocked && !Cfg.ToastBlocked;
             bool wd = !Cfg.GlowDone && !Cfg.SoundDone && !Cfg.ToastDone;
@@ -80,8 +95,8 @@ internal static partial class GlowSettings
                 toastNote.AccessibleDescription = toastIssue;
                 Tips.SetToolTip(toastNote, toastIssue);
             }
-            if (note == noteOn && wb == warnOn[0] && wd == warnOn[1]) return;
-            noteOn = note; warnOn[0] = wb; warnOn[1] = wd;
+            if (note == noteOn && wb == warnOn[0] && wd == warnOn[1] && Cfg.GlowBlocked == pulseLaidOut) return;
+            noteOn = note; warnOn[0] = wb; warnOn[1] = wd; pulseLaidOut = Cfg.GlowBlocked;
             DoLayout();
         }
 
@@ -135,34 +150,32 @@ internal static partial class GlowSettings
                 healthWired = healthDirs.ConvertAll<bool>(GlowHealth.IsWired);
             }
             List<string> unwired = new List<string>();
-            string detail = "";
+            string paths = "";
             for (int i = 0; i < healthDirs.Count; i++) {
                 if (!healthWired[i]) unwired.Add(Path.GetFileName(healthDirs[i]));
-                detail += (i > 0 ? "\r\n" : "") + healthDirs[i] + (healthWired[i] ? " \u2014 wired" : " \u2014 not wired");
+                paths += "\r\n" + healthDirs[i] + (healthWired[i] ? " \u2014 wired" : " \u2014 not wired");
             }
-            if (unwired.Count > 0) {
-                health.Set(false, new string[] { "Not wired: " + string.Join(", ", unwired.ToArray()) + " \u2014 run install.ps1 again" }, detail);
-                return;
-            }
-            // Even entries are text, odd ones numbers (set in Cascadia Mono).
-            List<string> parts = new List<string>();
-            parts.Add("Hooks wired in ");
-            parts.Add(healthDirs.Count.ToString(CultureInfo.InvariantCulture));
-            string tail = (healthDirs.Count == 1 ? " folder" : " folders") + " \u00B7 last signal ";
             DateTime? last = GlowHealth.LastSignal(Sd);
-            double ago = last.HasValue ? (now - last.Value).TotalSeconds : 0;
-            if (!last.HasValue) parts.Add(tail + "no signal yet");
-            else if (ago < 60) parts.Add(tail + "just now");
-            else {
-                long n; string unit;
-                if (ago < 3600) { n = (long)(ago / 60); unit = " min ago"; }
-                else if (ago < 86400) { n = (long)(ago / 3600); unit = " h ago"; }
-                else { n = (long)(ago / 86400); unit = " d ago"; }
-                parts.Add(tail);
-                parts.Add(n.ToString(CultureInfo.InvariantCulture));
-                parts.Add(unit);
-            }
-            health.Set(true, parts.ToArray(), detail);
+            string signal = "last signal " + Ago(last, now);
+            bool ok = unwired.Count == 0;
+            string body = ok ? "" : "Claude Code in " + string.Join(", ", unwired.ToArray())
+                + (unwired.Count == 1 ? " isn't" : " aren't") + " set up, so those sessions won't light up.";
+            string folders = healthDirs.Count + (healthDirs.Count == 1 ? " folder" : " folders");
+            string summary = (ok ? "Connected in " + folders : "Set up in " + (healthDirs.Count - unwired.Count) + " of " + folders)
+                + " \u00B7 " + signal;
+            bool was = health.Ok;
+            health.Set(ok, body, summary + paths);
+            if (was != ok) ApplyState();
+        }
+
+        static string Ago(DateTime? last, DateTime now)
+        {
+            if (!last.HasValue) return "none yet";
+            double ago = (now - last.Value).TotalSeconds;
+            if (ago < 60) return "just now";
+            if (ago < 3600) return (long)(ago / 60) + " min ago";
+            if (ago < 86400) return (long)(ago / 3600) + " h ago";
+            return (long)(ago / 86400) + " d ago";
         }
 
         string RunningMeta()
@@ -184,24 +197,35 @@ internal static partial class GlowSettings
             } finally { N.CloseHandle(h); }
         }
 
+        // The main action follows the state; a broken setup puts Fix it first.
         void ApplyState()
         {
+            GlassButton.Kind k1, k2 = GlassButton.Kind.Secondary;
+            string g1, l1, g2 = null, l2 = null;
+            Action a1, a2 = null;
             switch (st) {
                 case St.Running:
-                    act1.Set(GlassButton.Kind.Secondary, "\uE71A", "Stop", DoStop);
-                    act2.Set(GlassButton.Kind.Secondary, "\uE769", "Pause for 1 hour", DoPause);
+                    k1 = GlassButton.Kind.Secondary; g1 = "\uE769"; l1 = "Pause for 1 hour"; a1 = DoPause;
+                    g2 = "\uE7E8"; l2 = "Turn off"; a2 = DoStop;
                     break;
                 case St.Paused:
-                    act1.Set(GlassButton.Kind.Primary, "\uE768", "Resume", DoResume);
-                    act2.Set(GlassButton.Kind.Secondary, "\uE71A", "Stop", DoStop);
+                    k1 = GlassButton.Kind.Primary; g1 = "\uE768"; l1 = "Resume now"; a1 = DoResume;
+                    g2 = "\uE7E8"; l2 = "Turn off"; a2 = DoStop;
                     break;
                 default:
-                    act1.Set(GlassButton.Kind.Primary, "\uE768", "Start", DoStart);
+                    k1 = GlassButton.Kind.Primary; g1 = "\uE7E8"; l1 = "Turn on"; a1 = DoStart;
                     break;
             }
-            act2.Visible = Live;
-            act1.Enabled = st != St.Starting;
-            showBtn.Enabled = Live;     // nothing to show it on while stopped
+            if (!health.Ok) {
+                g2 = g1; l2 = l1; a2 = a1;
+                k1 = GlassButton.Kind.Primary; g1 = "\uE90F"; l1 = fixing ? "Fixing\u2026" : "Fix it"; a1 = DoFix;
+            }
+            act1.Set(k1, g1, l1, a1);
+            act2On = a2 != null;
+            act2.Visible = act2On;
+            if (act2On) act2.Set(k2, g2, l2, a2);
+            act1.Enabled = health.Ok ? st != St.Starting : !fixing;
+            showBtn.Enabled = Live;     // nothing to show it on while off
             DoLayout();
         }
 
@@ -233,13 +257,13 @@ internal static partial class GlowSettings
                 DoLayout();
                 if (focused >= 0) {
                     if (rows.Count > 0) rows[Math.Min(focused, rows.Count - 1)].Focus();
-                    else swBlocked.Focus();
+                    else colour[0].Focus();
                 }
             }
             string empty = vis.Count > 0 ? null
-                : st == St.Paused && pausedUntil.HasValue ? "Sessions that need you are listed here. Glow and sound come back at " + Hm(pausedUntil.Value) + "."
-                : st == St.Running ? "Sessions that need you are listed here."
-                : "Start the glow so sessions that need you light up your screen edges.";
+                : st == St.Paused && pausedUntil.HasValue ? "No sessions are waiting. Alerts come back at " + Hm(pausedUntil.Value) + "."
+                : Live ? "No sessions are waiting."
+                : "Turn it on to see sessions that need you.";
             if (vis.Count != waitingCount || empty != emptyLine) {
                 waitingCount = vis.Count;
                 emptyLine = empty;
@@ -278,14 +302,14 @@ internal static partial class GlowSettings
             ClearError(null);
             GlowState.ClearStopped(Sd);
             if (GlowState.StartOverlay(Application.ExecutablePath, Sd)) startingSince = DateTime.UtcNow;
-            else ShowError("Couldn't start: Glow.exe could not be launched.");
+            else ShowError("Couldn't turn it on: Glow.exe could not be launched.");
             RefreshState();
         }
 
         void DoStop()
         {
             GlowState.MarkStopped(Sd);
-            if (!GlowState.RequestOverlayExit(Sd)) ShowError("Couldn't stop: the running glow didn't answer.");
+            if (!GlowState.RequestOverlayExit(Sd)) ShowError("Couldn't turn it off: the running glow didn't answer.");
             SoonRefresh();
         }
 
@@ -345,6 +369,67 @@ internal static partial class GlowSettings
             });
         }
 
+        // Re-wires the hooks through the installer that set them up, hidden; the
+        // window stays open and the health line updates when it's done.
+        void DoFix()
+        {
+            string inst = null;
+            try { string f = GlowPaths.Installer(Sd); if (File.Exists(f)) inst = File.ReadAllText(f).Trim(); } catch (Exception) { }
+            if (string.IsNullOrEmpty(inst) || !File.Exists(inst)) { ShowError("Couldn't fix it from here: run the installer again."); return; }
+            try {
+                ProcessStartInfo psi = new ProcessStartInfo("powershell.exe",
+                    "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + inst + "\" -HooksOnly");
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                Process proc = Process.Start(psi);
+                fixing = true;
+                ApplyState();
+                proc.EnableRaisingEvents = true;
+                proc.Exited += delegate {
+                    try { BeginInvoke((Action)delegate { fixing = false; healthReadAt = DateTime.MinValue; ApplyState(); RefreshState(); }); }
+                    catch (InvalidOperationException) { }      // the window closed meanwhile
+                };
+            } catch (Exception ex) { ShowError("Couldn't fix it: " + ex.Message); }
+        }
+
+        void ToggleAppearance()
+        {
+            appearanceOpen = !appearanceOpen;
+            DoLayout();
+        }
+
+        // Windows' own menu: the log and the reset, which asks first.
+        void ShowMore()
+        {
+            IntPtr menu = N.CreatePopupMenu();
+            if (menu == IntPtr.Zero) return;
+            try {
+                N.AppendMenu(menu, 0, (IntPtr)1, "Open the log file");
+                N.AppendMenu(menu, 0, (IntPtr)2, "Reset to defaults\u2026");
+                N.DarkMenus();
+                Point at = moreBtn.PointToScreen(new Point(moreBtn.Width - Px(3 * S), Px(3 * S)));
+                int cmd = N.TrackPopupMenuEx(menu, 0x0100 | 0x0008 | 0x0020 /* RETURNCMD | RIGHTALIGN | BOTTOMALIGN */, at.X, at.Y, Handle, IntPtr.Zero);
+                if (cmd == 1) OpenLog();
+                else if (cmd == 2) { confirmingReset = true; DoLayout(); cancelBtn.Focus(); }
+            } finally { N.DestroyMenu(menu); }
+        }
+
+        internal void CancelReset()
+        {
+            if (!confirmingReset) return;
+            confirmingReset = false;
+            DoLayout();
+            moreBtn.Focus();
+        }
+
+        void ConfirmReset()
+        {
+            confirmingReset = false;
+            ResetDefaults();
+            DoLayout();
+            moreBtn.Focus();
+        }
+
         void ResetDefaults()
         {
             Try("reset", delegate { File.Delete(GlowPaths.Settings(Sd)); });
@@ -357,14 +442,12 @@ internal static partial class GlowSettings
         {
             intensity.SetValue(Cfg.Intensity * 100, false);
             thickness.SetValue(Cfg.Thickness, false);
-            pulse.SetOn(Cfg.Pulse);
-            pulse.Sub = PulseHint();
             SyncAlerts();
-            Invalidate(R(CX, kindY[0], CW, kindY[1] + RowH - kindY[0]));     // the kind dots
-            swBlocked.Sync(); swDone.Sync();
-            seg.Invalidate();
+            SyncFold();
+            colour[0].Sync(); colour[1].Sync();
             preview.Sync();
             foreach (SessionRow r in rows) r.Invalidate();
+            Invalidate(true);
         }
 
         static string StartupDir() { return Environment.GetFolderPath(Environment.SpecialFolder.Startup); }

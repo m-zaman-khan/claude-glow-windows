@@ -95,6 +95,41 @@ internal static partial class GlowSettings
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] internal static extern bool SetProp(IntPtr h, string name, IntPtr v);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] internal static extern IntPtr RemoveProp(IntPtr h, string name);
         [DllImport("user32.dll")] internal static extern bool GetClientRect(IntPtr h, out RECT r);
+        [DllImport("user32.dll")] internal static extern IntPtr CreatePopupMenu();
+        [DllImport("user32.dll")] internal static extern bool DestroyMenu(IntPtr menu);
+        [DllImport("user32.dll", EntryPoint = "AppendMenuW", CharSet = CharSet.Unicode)] internal static extern bool AppendMenu(IntPtr menu, uint flags, IntPtr id, string text);
+        [DllImport("user32.dll")] internal static extern int TrackPopupMenuEx(IntPtr menu, uint flags, int x, int y, IntPtr owner, IntPtr tpm);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr LoadLibrary(string name);
+        [DllImport("kernel32.dll")] static extern IntPtr GetProcAddress(IntPtr module, IntPtr ordinal);
+        [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int SetPreferredAppModeFn(int mode);
+        [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate void FlushMenuThemesFn();
+        static bool darkTried;
+        static FlushMenuThemesFn flushMenus;
+
+        // Native menus are light unless the process opts in through two uxtheme
+        // exports known only by ordinal (135 SetPreferredAppMode, AllowDark = 1,
+        // following the Windows app theme; 136 FlushMenuThemes). They exist from
+        // Windows 10 1809; before it the ordinals may be other functions.
+        internal static void DarkMenus()
+        {
+            if (!darkTried) {
+                darkTried = true;
+                try {
+                    object build = Microsoft.Win32.Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion", "CurrentBuildNumber", "0");
+                    int b;
+                    if (int.TryParse(build as string, out b) && b >= 17763) {
+                        IntPtr ux = LoadLibrary("uxtheme.dll");
+                        IntPtr mode = ux == IntPtr.Zero ? IntPtr.Zero : GetProcAddress(ux, (IntPtr)135);
+                        IntPtr flush = ux == IntPtr.Zero ? IntPtr.Zero : GetProcAddress(ux, (IntPtr)136);
+                        if (mode != IntPtr.Zero && flush != IntPtr.Zero) {
+                            ((SetPreferredAppModeFn)Marshal.GetDelegateForFunctionPointer(mode, typeof(SetPreferredAppModeFn)))(1);
+                            flushMenus = (FlushMenuThemesFn)Marshal.GetDelegateForFunctionPointer(flush, typeof(FlushMenuThemesFn));
+                        }
+                    }
+                } catch (Exception) { }
+            }
+            if (flushMenus != null) flushMenus();
+        }
         [DllImport("user32.dll")] internal static extern bool IsIconic(IntPtr h);
         [DllImport("user32.dll")] internal static extern bool ShowWindow(IntPtr h, int cmd);
         [DllImport("user32.dll")] internal static extern bool SetForegroundWindow(IntPtr h);

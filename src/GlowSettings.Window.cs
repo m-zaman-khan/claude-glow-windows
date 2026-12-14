@@ -31,28 +31,28 @@ internal static partial class GlowSettings
         internal static double Now() { return Clock.Elapsed.TotalMilliseconds; }
         double lastTick;
 
-        readonly GlassButton showBtn, act1, act2, logLink, resetLink;
+        readonly GlassButton showBtn, act1, act2, moreBtn, cancelBtn, confirmBtn;
         readonly PreviewScreen preview;
-        readonly Segmented seg;
         readonly StatusLine status;
         readonly ErrorLine error, toastNote;
-        readonly ErrorLine[] warn = new ErrorLine[2];   // per kind: blocked, done
+        readonly ErrorLine[] warn = new ErrorLine[2];   // per kind: needs you, finished
         readonly HealthLine health;
-        readonly SwatchRow swBlocked, swDone;
-        readonly Slider intensity, thickness;
+        readonly ColourButton[] colour = new ColourButton[2];
+        readonly ToggleRow[] edges = new ToggleRow[2], sound = new ToggleRow[2], notify = new ToggleRow[2];
         readonly ToggleRow pulse, startup;
-        readonly List<AlertChip> chips = new List<AlertChip>();
+        readonly FoldRow fold;
+        readonly Slider intensity, thickness;
         readonly List<SessionRow> rows = new List<SessionRow>();
 
-        // Logical client size 760 x Hgt, split into two columns at Split. The
+        // Logical client size Wid x Hgt, split into two columns at Split. The
         // right column's content runs from CX, CW wide. Hgt fits a 1080p screen
         // at 150% (672 px work area) with the title bar.
-        internal const float Hgt = 620, Split = 340, CX = 364, CW = 372, FooterY = 562, RowH = 54;
-        static readonly string[] KindLabel = { "Claude is blocked", "Answer is ready" };
-        static readonly string[] KindHint = { "A permission or a question", "It finished its turn" };
-        static readonly string[] KindWarn = { "You won't be told when Claude is blocked.",
-                                              "Answers will arrive silently. Turn one on if you want to know." };
-        const string AlertsHelp = "How you're told when a session needs you.";
+        internal const float Wid = 860, Hgt = 620, Split = 340, CX = 364, CW = 472, FooterY = 562, RowH = 54;
+        const float HeadH = 52, OptH = 36;
+        static readonly string[] KindTitle = { "When Claude needs you", "When Claude has finished" };
+        static readonly string[] KindCaption = { "It asks a question or wants your permission", "Its answer is ready for you to read" };
+        static readonly string[] KindWarn = { "You won't be told when Claude needs you.", "You won't be told when Claude has finished." };
+        static readonly string[] KindFor = { " when Claude needs you", " when Claude has finished" };
 
         St st = St.None;
         DateTime startingSince = DateTime.MinValue;     // UTC; MinValue = not starting
@@ -60,11 +60,13 @@ internal static partial class GlowSettings
         string errorText;
         int waitingCount = -1;
         string emptyLine;
-        float ruleY2 = 402, waitY = 418, rowsTop = 444;  // logical; the error line moves them
-        float helpY = 376, chipsX = 508;                // logical; the toast note moves the kinds
-        readonly float[] kindY = { 398, 456 };
+        string statusText = "";                         // the sentence under the status
+        List<string> statusLines = new List<string>();
+        float statusY = 56, captionY, waitY, rowsTop;   // logical
+        readonly float[] groupY = new float[2], groupH = new float[2];
+        float foldY, foldBottom;
         readonly bool[] warnOn = new bool[2];
-        bool noteOn;
+        bool noteOn, appearanceOpen, confirmingReset, fixing, act2On;
         string toastIssue;          // why Windows won't show our toasts, or null
         DateTime toastReadAt;
         bool wantDark, wantGlass, wantHC, themed;
@@ -116,37 +118,41 @@ internal static partial class GlowSettings
             // Tab order follows the layout: left column top to bottom, the
             // session rows (50+), then the right column.
             int tab = 0;
-            showBtn = Add(new GlassButton(this, GlassButton.Kind.Text, "\uE7F4", "Show on screen", ShowOnScreen), ref tab);
-            preview = Add(new PreviewScreen(this), ref tab);
-            seg     = Add(new Segmented(this, delegate (WaitKind k) { PreviewKind = k; preview.Sync(); }), ref tab);
             status  = Add(new StatusLine(this), ref tab);
-            act1    = Add(new GlassButton(this, GlassButton.Kind.Primary, "\uE768", "Start", DoStart), ref tab);
+            health  = Add(new HealthLine(this), ref tab);
+            act1    = Add(new GlassButton(this, GlassButton.Kind.Primary, "\uE7E8", "Turn on", DoStart), ref tab);
             act2    = Add(new GlassButton(this, GlassButton.Kind.Secondary, "\uE769", "Pause for 1 hour", DoPause), ref tab);
             error   = Add(new ErrorLine(this, "\uE783", "Open log", OpenLog), ref tab);
-            health  = Add(new HealthLine(this), ref tab);
+            preview = Add(new PreviewScreen(this), ref tab);
+            showBtn = Add(new GlassButton(this, GlassButton.Kind.Text, "\uE7F4", "Show on screen", ShowOnScreen), ref tab);
             tab = 100;
-            swBlocked = Add(new SwatchRow(this, WaitKind.Blocked, "Claude is blocked"), ref tab);
-            swDone    = Add(new SwatchRow(this, WaitKind.Done, "Answer is ready"), ref tab);
-            intensity = Add(new Slider(this, "Intensity", 0, 100, 1, 10, Cfg.Intensity * 100,
-                delegate (double v) { return v.ToString("0", CultureInfo.InvariantCulture) + "%"; },
-                delegate (double v) { Cfg.Intensity = v / 100; Changed(PreviewKind); }), ref tab);
-            // 8-120 px puts the default 42 a third of the way along the track.
-            thickness = Add(new Slider(this, "Thickness", 8, 120, 1, 10, Cfg.Thickness,
-                delegate (double v) { return v.ToString("0", CultureInfo.InvariantCulture) + " px"; },
-                delegate (double v) { Cfg.Thickness = (int)v; Changed(PreviewKind); }), ref tab);
-            pulse = Add(new ToggleRow(this, "Slow pulse while blocked", PulseHint(), false, Cfg.Pulse,
-                delegate (bool on) { Cfg.Pulse = on; Changed(WaitKind.Blocked); preview.Sync(); }), ref tab);
-            toastNote = Add(new ErrorLine(this, "\uE7BA", "Open notification settings", OpenNotificationSettings), ref tab);
-            toastNote.Set("Windows notifications are off for Claude Code Glow.");
             for (int k = 0; k < 2; k++) {
                 WaitKind kind = k == 0 ? WaitKind.Blocked : WaitKind.Done;
-                for (int ch = 0; ch < 3; ch++) chips.Add(Add(new AlertChip(this, kind, ch), ref tab));
+                colour[k] = Add(new ColourButton(this, kind, "Colour for" + KindFor[k]), ref tab);
                 warn[k] = Add(new ErrorLine(this, "\uE7BA", null, null), ref tab);
+                warn[k].Advice = true;
                 warn[k].Set(KindWarn[k]);
+                edges[k] = Add(Option(kind, 0, "\uE706", "Light up screen edges", k == 1 ? DoneFor() : null, KindFor[k]), ref tab);
+                if (k == 0)
+                    pulse = Add(new ToggleRow(this, kind, null, "Pulse slowly", "so it catches your eye", 48, "Pulse slowly", Cfg.Pulse,
+                        delegate (bool on) { Cfg.Pulse = on; Changed(WaitKind.Blocked); preview.Sync(); }), ref tab);
+                sound[k]  = Add(Option(kind, 1, "\uE767", "Play a sound", null, KindFor[k]), ref tab);
+                notify[k] = Add(Option(kind, 2, "\uEA8F", "Show a notification", "click it to go to that session", KindFor[k]), ref tab);
             }
-            startup = Add(new ToggleRow(this, "Start with Windows", null, true, ReadStartup(), SetStartup), ref tab);
-            logLink   = Add(new GlassButton(this, GlassButton.Kind.Link, null, "Open log", OpenLog), ref tab);
-            resetLink = Add(new GlassButton(this, GlassButton.Kind.Link, null, "Reset to defaults", ResetDefaults), ref tab);
+            toastNote = Add(new ErrorLine(this, "\uE7BA", "Open notification settings", OpenNotificationSettings), ref tab);
+            toastNote.Set("Windows notifications are off for Claude Code Glow.");
+            fold = Add(new FoldRow(this, "\uE790", "Glow appearance", ToggleAppearance), ref tab);
+            intensity = Add(new Slider(this, "Brightness", 0, 100, 1, 10, Cfg.Intensity * 100,
+                delegate (double v) { return v.ToString("0", CultureInfo.InvariantCulture) + "%"; },
+                delegate (double v) { Cfg.Intensity = v / 100; Changed(PreviewKind); SyncFold(); }), ref tab);
+            // 8-120 px puts the default 42 a third of the way along the track.
+            thickness = Add(new Slider(this, "Width", 8, 120, 1, 10, Cfg.Thickness, WidthWord,
+                delegate (double v) { Cfg.Thickness = (int)v; Changed(PreviewKind); SyncFold(); }), ref tab);
+            startup    = Add(new ToggleRow(this, "Start with Windows", null, true, ReadStartup(), SetStartup), ref tab);
+            moreBtn    = Add(new GlassButton(this, GlassButton.Kind.Secondary, "\uE712", "More", ShowMore), ref tab);
+            cancelBtn  = Add(new GlassButton(this, GlassButton.Kind.Secondary, null, "Cancel", CancelReset), ref tab);
+            confirmBtn = Add(new GlassButton(this, GlassButton.Kind.Primary, null, "Reset", ConfirmReset), ref tab);
+            SyncFold();
 
             tab = 300;
             pickPanel = new PickerPanel(this);
@@ -186,9 +192,25 @@ internal static partial class GlowSettings
             return Add(c, ref tab);
         }
 
-        string PulseHint()
+        ToggleRow Option(WaitKind kind, int ch, string glyph, string label, string caption, string forKind)
         {
-            return "Breathes on a " + (Cfg.PulseMs / 1000.0).ToString("0.#", CultureInfo.CurrentCulture) + " s cycle";
+            return new ToggleRow(this, kind, glyph, label, caption, 0, label + forKind, Channel(kind, ch),
+                                 delegate (bool on) { SetChannel(kind, ch, on); });
+        }
+
+        string DoneFor()
+        {
+            double sec = Cfg.DoneTtlMs / 1000.0;
+            return "for " + sec.ToString("0.#", CultureInfo.CurrentCulture) + (sec == 1 ? " second" : " seconds");
+        }
+
+        static string WidthWord(double px) { return px < 30 ? "Thin" : px < 64 ? "Medium" : "Wide"; }
+
+        void SyncFold()
+        {
+            fold.Summary = "Brightness " + (Cfg.Intensity * 100).ToString("0", CultureInfo.InvariantCulture) + "% \u00B7 Width "
+                         + WidthWord(Cfg.Thickness).ToLowerInvariant();
+            fold.Invalidate();
         }
 
         // ----------------------------------------------------------- lifecycle
@@ -370,82 +392,119 @@ internal static partial class GlowSettings
             if (F == null || !IsHandleCreated) return;
             // Size the frame from the real client rect: WinForms' ClientSize setter
             // measures the frame at the system DPI, which is wrong on other monitors.
-            Size want = new Size(Px(760 * S), Px(Hgt * S));
+            Size want = new Size(Px(Wid * S), Px(Hgt * S));
             N.RECT cr;
             N.GetClientRect(Handle, out cr);
             if (cr.R != want.Width || cr.B != want.Height) Size = new Size(Width + want.Width - cr.R, Height + want.Height - cr.B);
-            float w;
-            w = showBtn.Natural(); Place(showBtn, 316 - w, 19, w, 24, 3);
-            Place(preview, 24, 52, 292, 176, 0);
-            Place(seg, 24, 240, 292, 30, 3);
-            Place(status, 16, 298, 308, 26, 0);
-            Place(health, 24, 324, 292, 20, 0);
-            w = act1.Natural(); Place(act1, 24, 354, w, 32, 3);
-            if (Live) Place(act2, 24 + w + 8, 354, act2.Natural(), 32, 3);
-            float y = 386;
+
+            // Left: status, its sentence, health, actions; the preview; who's waiting.
+            Place(status, 16, 20, 300, 32, 0);
+            statusLines = statusText.Length > 0 ? Wrap(statusText, F.Hint, 292) : new List<string>();
+            float y = statusY + statusLines.Count * 20 + 6;
+            float hh = health.HeightFor(292);
+            Place(health, 24, y, 292, hh, 0);
+            y += hh + (health.Ok ? 14 : 12);
+            float w = act1.Natural();
+            Place(act1, 24, y, w, 32, 3);
+            if (act2On) Place(act2, 24 + w + 8, y, act2.Natural(), 32, 3);
+            y += 32;
             error.Visible = errorText != null;
             if (errorText != null) {
                 float h = error.HeightFor(292);
-                Place(error, 24, y + 12, 292, h, 3);
-                y += 12 + h;
+                Place(error, 24, y + 10, 292, h, 3);
+                y += 10 + h;
             }
-            ruleY2 = y + 16; waitY = ruleY2 + 16; rowsTop = waitY + 26;
+            y += 20;
+            Place(preview, 24, y, 292, 176, 0);
+            y += 182;
+            captionY = y;
+            w = showBtn.Natural(); Place(showBtn, 316 - w, y, w, 24, 3);
+            waitY = y + 42; rowsTop = waitY + 28;
             for (int i = 0; i < rows.Count; i++) Place(rows[i], 14, rowsTop + i * RowH, 312, RowH, 0);
 
-            Place(swBlocked, CX - 8, 46, CW + 16, 36, 0);
-            Place(swDone, CX - 8, 82, CW + 16, 36, 0);
-            Place(intensity, CX - 12, 175, CW + 24, 48, 0);
-            Place(thickness, CX - 12, 223, CW + 24, 48, 0);
-            Place(pulse, CX - 3, 271, CW + 6, RowH, 0);
-            // The note stands in for the help line; a warning for its kind's hint.
+            // Right: a group per moment, the appearance fold, the footer.
+            float gy = 20, right = CX + CW;
+            for (int k = 0; k < 2; k++) {
+                groupY[k] = gy;
+                float bw = colour[k].Natural();
+                Place(colour[k], right - 12 - bw, gy + 8, bw, 36, 3);
+                warn[k].Visible = warnOn[k];
+                if (warnOn[k]) Place(warn[k], CX + 30, gy + 26, CW - 42 - bw - 12, 20, 0);
+                float ry = gy + HeadH;
+                pulse.Visible = Cfg.GlowBlocked;
+                foreach (ToggleRow r in new ToggleRow[] { edges[k], k == 0 ? pulse : null, sound[k], notify[k] }) {
+                    if (r == null || (r == pulse && !Cfg.GlowBlocked)) continue;
+                    Place(r, CX, ry, CW, OptH, 0);
+                    ry += OptH;
+                }
+                groupH[k] = ry - gy;
+                gy = ry + 12;
+            }
             toastNote.Visible = noteOn;
-            y = helpY + 18;
             if (noteOn) {
                 float h = toastNote.HeightFor(CW);
-                Place(toastNote, CX, helpY - 0.5f, CW, h, 3);
-                y = Math.Max(y, helpY - 0.5f + h);
+                Place(toastNote, CX, gy - 4, CW, h, 3);
+                gy += h + 6;
             }
-            y += 4;
-            float right = CX + CW;
-            for (int k = 0; k < 2; k++) {
-                kindY[k] = y;
-                float x = right;
-                for (int ch = 2; ch >= 0; ch--) {
-                    AlertChip c = chips[k * 3 + ch];
-                    float cw = c.Natural();
-                    x -= cw;
-                    Place(c, x, y + 5, cw, 30, 3);
-                    if (ch > 0) x -= 6;
-                }
-                chipsX = x;
-                float sub = 18;
-                warn[k].Visible = warnOn[k];
-                if (warnOn[k]) {
-                    float h = warn[k].HeightFor(CW);
-                    Place(warn[k], CX, y + 32.5f, CW, h, 3);
-                    sub = Math.Max(sub, h - 0.5f);
-                }
-                y += Math.Max(RowH, 33 + sub + 5);
+            // The rare case of everything open at once: the sliders give way first.
+            bool open = appearanceOpen && gy + 44 + 108 <= FooterY - 6;
+            foldY = gy;
+            Place(fold, CX, gy, CW, 44, 0);
+            fold.SetOpen(open);
+            gy += 44;
+            intensity.Visible = thickness.Visible = open;
+            if (open) {
+                Place(intensity, CX + 4, gy + 4, CW - 8, 48, 0);
+                Place(thickness, CX + 4, gy + 54, CW - 8, 48, 0);
+                gy += 108;
             }
-            Place(startup, CX - 3, FooterY, startup.Natural(), RowH, 0);
-            float rw = resetLink.Natural(), lw = logLink.Natural(), ly = FooterY + (RowH - 22) / 2;
-            Place(resetLink, right + 4 - rw, ly, rw, 22, 3);        // its text ends at the column edge
-            Place(logLink, right + 4 - rw - 6 - lw, ly, lw, 22, 3);  // 14 px between the two texts
+            foldBottom = gy;
+
+            startup.Visible = moreBtn.Visible = !confirmingReset;
+            cancelBtn.Visible = confirmBtn.Visible = confirmingReset;
+            float by = FooterY + (RowH - 32) / 2;
+            if (confirmingReset) {
+                float cw = confirmBtn.Natural(), nw = cancelBtn.Natural();
+                Place(confirmBtn, right - cw, by, cw, 32, 3);
+                Place(cancelBtn, right - cw - 8 - nw, by, nw, 32, 3);
+            } else {
+                Place(startup, CX - 3, FooterY, startup.Natural(), RowH, 0);
+                float mw = moreBtn.Natural();
+                Place(moreBtn, right - mw, by, mw, 32, 3);
+            }
             LayoutPicker();
             Invalidate(true);
         }
 
-        // Under the open row, across the right column, never past the window:
-        // the custom square gives up height first when space runs short.
+        // Under the open group's colour button, across the right column. When it
+        // can't fit below, it rises to fit inside the window and loses its caret.
+        float caretX;
+        bool caret;
+
         void LayoutPicker()
         {
             if (PickKind == WaitKind.None) return;
+            ColourButton b = colour[PickKind == WaitKind.Done ? 1 : 0];
+            caretX = b.Left / S + 3 + b.SwatchCentre;
+            float under = groupY[PickKind == WaitKind.Done ? 1 : 0] + 8 + 36 + 8;
+            float py = under;
+            float bottom = LayPicker(py, 120);
+            float sq = 120;
+            if (CustomOpen && bottom - under > Hgt - 14) sq = Math.Max(64, 120 - (bottom - under - (Hgt - 14)));
+            bottom = LayPicker(py, sq);
+            caret = bottom <= Hgt - 6;
+            if (!caret) { py = Math.Max(8, Hgt - 6 - (bottom - under)); LayPicker(py, sq); }
+            if (!PopAnimating) foreach (GlassControl c in pickParts) c.Visible = PartLive(c);
+        }
+
+        // Places the picker's parts from py down; returns its bottom.
+        float LayPicker(float py, float sq)
+        {
             float px = CX - 10, pw = CW + 20, x0 = CX + 8, cw = CW - 16;   // 18 px padding
-            float py = (PickKind == WaitKind.Done ? 82 : 46) + 36 + 8;     // under the row and the caret
             float y = py + 14;
             pickCapY = y;
             y += 30;
-            float sw = (cw - 50) / 6;
+            float sw = Math.Min(48, (cw - 50) / 6);
             for (int i = 0; i < 12; i++) Place(pal[i], x0 + (i % 6) * (sw + 10), y + (i / 6) * (sw + 10), sw, sw, 4);
             y += 2 * sw + 10 + 12;
             pickHexY = y;
@@ -464,7 +523,6 @@ internal static partial class GlowSettings
             Place(resetBtn, x0 + cw + 4 - rw, y - 4, rw, 28, 3);
             y += 20;
             if (CustomOpen) {
-                float sq = Math.Max(64, Math.Min(120, Hgt - 6 - (y + 16) - (12 + 12 + 14)));
                 Place(svSquare, x0, y + 16, cw, sq, 8);     // its handle overhangs the edges
                 y += 16 + sq;
                 Place(hueStrip, x0 - 12, y + 6, cw + 24, 24, 0);     // a 12 px strip; the handle overhangs
@@ -472,8 +530,8 @@ internal static partial class GlowSettings
             }
             y += 14;
             panelR = new RectangleF(px, py, pw, y - py);
-            pickPanel.Bounds = R(px, py - 8, pw, y - py + 8);       // the caret's tip touches the row
-            if (!PopAnimating) foreach (GlassControl c in pickParts) c.Visible = PartLive(c);
+            pickPanel.Bounds = R(px, py - 8, pw, y - py + 8);       // the caret's tip touches the button
+            return y;
         }
 
         bool PartLive(GlassControl c)
@@ -487,10 +545,10 @@ internal static partial class GlowSettings
         // The panel's shadow reaches a little past it.
         Rectangle PopOuter()
         {
-            return Rectangle.Intersect(R(panelR.X - 14, panelR.Y - 8, panelR.Width + 28, panelR.Height + 8 + 26), R(0, 0, 760, Hgt));
+            return Rectangle.Intersect(R(panelR.X - 14, panelR.Y - 8, panelR.Width + 28, panelR.Height + 8 + 26), R(0, 0, Wid, Hgt));
         }
 
-        int RowsThatFit() { return Math.Max(0, (int)((Hgt - 8 - rowsTop) / RowH)); }
+        int RowsThatFit() { return Math.Max(0, (int)((Hgt - 30 - rowsTop) / RowH)); }
 
     }
 }

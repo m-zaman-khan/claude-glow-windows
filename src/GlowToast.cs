@@ -77,7 +77,7 @@ public static class GlowToast
     public static string BuildXml(WaitKind kind, string folder, string key, string iconPath)
     {
         string who = string.IsNullOrEmpty(folder) ? "A session" : folder;
-        string title = kind == WaitKind.Done ? "Answer ready" : "Claude is blocked";
+        string title = kind == WaitKind.Done ? "Claude has finished" : "Claude needs you";
         string body = kind == WaitKind.Done ? who + " finished its turn." : who + " is waiting on you.";
         string launch = JumpUri(key);
         StringBuilder sb = new StringBuilder();

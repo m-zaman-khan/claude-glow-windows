@@ -87,7 +87,8 @@ internal static partial class GlowSettings
             return pickPanel.Bounds.Contains(clip);
         }
 
-        // Tint, left pane, hairlines and the static text. Clip is in window pixels.
+        // Tint, left pane, hairlines, the group outlines and the static text.
+        // Clip is in window pixels.
         internal void PaintBackdrop(Graphics g, Rectangle clip)
         {
             Palette p = Pal;
@@ -98,42 +99,61 @@ internal static partial class GlowSettings
             g.CompositingMode = CompositingMode.SourceOver;
             Fill(g, p.Pane, R(0, 0, Split, Hgt));
             Fill(g, p.Line, new Rectangle(Px((Split - 1) * S), 0, h, Px(Hgt * S)));
-            Fill(g, p.Line, new Rectangle(0, 0, Px(760 * S), h));
-            HLine(g, 0, Split - 1, 286); HLine(g, 0, Split - 1, ruleY2);
-            float right = CX + CW;
-            HLine(g, CX, right, 130); HLine(g, CX, right, 336); HLine(g, CX, right, FooterY);    // sections
-            HLine(g, CX, right, 271); HLine(g, CX, right, kindY[1]);                            // rows
+            Fill(g, p.Line, new Rectangle(0, 0, Px(Wid * S), h));
 
-            Label(g, clip, "Preview", F.Title, p.Text, 24, 20, 200, 22, StringAlignment.Near);
-            Label(g, clip, "Waiting now", F.Title, p.Text, 24, waitY, 200, 22, StringAlignment.Near);
-            if (waitingCount >= 0)
-                Label(g, clip, waitingCount.ToString(CultureInfo.InvariantCulture), F.Mono, p.Muted, 24, waitY, 292, 22, StringAlignment.Far);
+            for (int i = 0; i < statusLines.Count; i++)
+                Label(g, clip, statusLines[i], F.Hint, p.Muted, 24, statusY + i * 20, 292, 20, StringAlignment.Near);
+            Label(g, clip, KindTitle[PreviewKind == WaitKind.Done ? 1 : 0], F.Caption, p.Dim, 24, captionY, showBtn.Left / S - 24, 24, StringAlignment.Near);
+            Label(g, clip, "Waiting for you", F.Label, p.Text, 24, waitY, 292, 22, StringAlignment.Near);
             if (waitingCount == 0 && emptyLine != null) {
-                Label(g, clip, "Nothing is waiting.", F.Label, p.Text, 24, rowsTop + 2, 292, 20, StringAlignment.Near);
                 // Every child repaints the backdrop under it, so wrap once, not per paint.
-                if (wrappedFor != emptyLine || wrappedFont != F.Hint) {
-                    wrapped = Wrap(emptyLine, F.Hint, 280);
+                if (wrappedFor != emptyLine || wrappedFont != F.Caption) {
+                    wrapped = Wrap(emptyLine, F.Caption, 292);
                     wrappedFor = emptyLine;
-                    wrappedFont = F.Hint;
+                    wrappedFont = F.Caption;
                 }
                 for (int i = 0; i < wrapped.Count; i++)
-                    Label(g, clip, wrapped[i], F.Hint, p.Muted, 24, rowsTop + 25 + i * 19.5f, 292, 19.5f, StringAlignment.Near);
+                    Label(g, clip, wrapped[i], F.Caption, p.Dim, 24, rowsTop + i * 16, 292, 16, StringAlignment.Near);
+            } else if (rows.Count > 0 && rowsTop + rows.Count * RowH + 22 <= Hgt - 6) {
+                Label(g, clip, "Click a session to go to its window.", F.Caption, p.Dim, 24, rowsTop + rows.Count * RowH + 4, 292, 18, StringAlignment.Near);
             }
-            Label(g, clip, "Colours", F.Title, p.Text, CX, 20, CW, 22, StringAlignment.Near);
-            Label(g, clip, "Glow", F.Title, p.Text, CX, 146, CW, 22, StringAlignment.Near);
-            Label(g, clip, "Alerts", F.Title, p.Text, CX, 352, CW, 22, StringAlignment.Near);
-            if (!noteOn) Label(g, clip, AlertsHelp, F.Hint, p.Muted, CX, helpY, CW, 18, StringAlignment.Near);
+
+            SmoothingMode sm = g.SmoothingMode;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            float right = CX + CW;
             for (int k = 0; k < 2; k++) {
-                float y = kindY[k];
-                if (!R(CX, y, CW, RowH).IntersectsWith(clip)) continue;
-                SmoothingMode sm = g.SmoothingMode;
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                Dot(g, k == 0 ? Cfg.BlockedColor : Cfg.DoneColor, (CX + 4) * S, (y + 20) * S, 4 * S);
-                g.SmoothingMode = sm;
-                Label(g, clip, KindLabel[k], F.Label, p.Text, CX + 16, y + 5, chipsX - 12 - CX - 16, 30, StringAlignment.Near);
-                if (!warnOn[k]) Label(g, clip, KindHint[k], F.Hint, p.Muted, CX, y + 33, CW, 18, StringAlignment.Near);
+                RectangleF box = new RectangleF(CX * S, groupY[k] * S, CW * S, groupH[k] * S);
+                if (!Rectangle.Ceiling(RectangleF.Inflate(box, 2, 2)).IntersectsWith(clip)) continue;
+                FillRound(g, p.Pane, box, 8 * S);
+                StrokeRound(g, p.Line, box, 8 * S, h);
+                Dot(g, k == 0 ? Cfg.BlockedColor : Cfg.DoneColor, (CX + 21) * S, (groupY[k] + 20.5f) * S, 5 * S);
+                float tw = colour[k].Left / S - 12 - (CX + 34);
+                Label(g, clip, KindTitle[k], F.Group, p.Text, CX + 34, groupY[k] + 9, tw, 22, StringAlignment.Near);
+                if (!warnOn[k]) Label(g, clip, KindCaption[k], F.Caption, p.Dim, CX + 34, groupY[k] + 30, tw, 16, StringAlignment.Near);
             }
+            StrokeRound(g, p.Line, new RectangleF(CX * S, foldY * S, CW * S, (foldBottom - foldY) * S), 8 * S, h);
+            g.SmoothingMode = sm;
+
+            HLine(g, CX, right, FooterY);
+            if (confirmingReset)
+                Label(g, clip, "Reset colours, alerts and glow appearance?", F.Hint, p.Text, CX, FooterY, cancelBtn.Left / S - 12 - CX, RowH, StringAlignment.Near);
             if (PickKind != WaitKind.None && !noPanel) PaintPicker(g, clip);
+        }
+
+        // Pointing at (or tabbing into) a group shows its colour in the preview.
+        internal void PointAt(WaitKind k)
+        {
+            if (k == WaitKind.None || k == PreviewKind || PickActive) return;
+            PreviewKind = k;
+            preview.Sync();
+            Invalidate(R(24, captionY, 292, 24));
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            for (int k = 0; k < 2; k++)
+                if (R(CX, groupY[k], CW, groupH[k]).Contains(e.Location)) PointAt(k == 0 ? WaitKind.Blocked : WaitKind.Done);
         }
 
         // The popover's surface is part of the backdrop while it's open, so
@@ -176,28 +196,30 @@ internal static partial class GlowSettings
             }
             if (!p.HC) {        // the top highlight, broken where the caret rises
                 Region keep = g.Clip;
-                g.SetClip(new RectangleF(r.X + 13 * S, r.Y - 9 * S, 20 * S, 11 * S), CombineMode.Exclude);
+                if (caret) g.SetClip(new RectangleF((caretX - 10) * S, r.Y - 9 * S, 20 * S, 11 * S), CombineMode.Exclude);
                 TopEdge(g, p.Hi, RectangleF.Inflate(r, -Hair, -Hair), rad - Hair, Hair);
                 g.Clip = keep;
                 keep.Dispose();
             }
             g.SmoothingMode = sm;
             float x0 = panelR.X + 18, cw = panelR.Width - 36;
-            Label(g, clip, KindLabel[PickKind == WaitKind.Done ? 1 : 0], F.Label, p.Text, x0, pickCapY, cw, 20, StringAlignment.Near);
+            Label(g, clip, KindTitle[PickKind == WaitKind.Done ? 1 : 0], F.Label, p.Text, x0, pickCapY, cw, 20, StringAlignment.Near);
             Label(g, clip, "Shows on your screen as you point", F.Hint, p.Muted, x0, pickCapY, cw, 20, StringAlignment.Far);
             Label(g, clip, "Hex", F.Hint, p.Muted, x0, pickHexY, cw, 18, StringAlignment.Near);
             HLine(g, x0, x0 + cw, pickFootY);
         }
 
         // A rounded rectangle with a caret rising from its top edge, under the
-        // row's swatch.
+        // colour button's swatch.
         GraphicsPath PanelPath(RectangleF r, float rad)
         {
-            float d = rad * 2, cx = r.X + 23 * S, half = 9 * S, tip = 7.5f * S;
+            float d = rad * 2, cx = caretX * S, half = 9 * S, tip = 7.5f * S;
             GraphicsPath p = new GraphicsPath();
             p.AddArc(r.X, r.Y, d, d, 180, 90);
-            p.AddLine(cx - half, r.Y, cx, r.Y - tip);
-            p.AddLine(cx, r.Y - tip, cx + half, r.Y);
+            if (caret) {
+                p.AddLine(cx - half, r.Y, cx, r.Y - tip);
+                p.AddLine(cx, r.Y - tip, cx + half, r.Y);
+            }
             p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
             p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
             p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);

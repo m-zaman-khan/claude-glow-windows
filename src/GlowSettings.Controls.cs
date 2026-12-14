@@ -18,6 +18,7 @@ internal static partial class GlowSettings
         protected bool Hot, Down;
         internal string AccValue, AccAction;
         internal bool Checkable, AccChecked, Expandable, AccExpanded;
+        internal WaitKind Group = WaitKind.None;    // the group it belongs to, if any
 
         protected GlassControl(Window w, bool focusable)
         {
@@ -74,11 +75,11 @@ internal static partial class GlowSettings
 
         protected void Notify(AccessibleEvents e) { if (IsHandleCreated) AccessibilityNotifyClients(e, -1); }
 
-        protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
+        protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); W.PointAt(Group); Invalidate(); }
         protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); if (Down) { Down = false; W.Kick(this); } Invalidate(); }
         protected override void OnChangeUICues(UICuesEventArgs e) { base.OnChangeUICues(e); Invalidate(); }
         protected override void OnEnabledChanged(EventArgs e) { base.OnEnabledChanged(e); Invalidate(); }
-        protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); Hot = true; W.Kick(this); }
+        protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); Hot = true; W.PointAt(Group); W.Kick(this); }
         protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); Hot = false; W.Kick(this); }
 
         protected override void OnMouseDown(MouseEventArgs e)
@@ -232,14 +233,17 @@ internal static partial class GlowSettings
         protected override void DrawFocus(Graphics g) { W.Ring(g, Visual, Radius); }
     }
 
-    // A labelled row; the pill sits at the end, or at the start for the footer.
+    // A switch with its label. The footer's form puts the switch first; a
+    // group's form is one line - an icon, the label, a quiet caption - with
+    // the switch at the end and a hairline above.
     sealed class ToggleRow : GlassControl
     {
         internal bool On;
         internal string Sub;
         float t;
-        readonly string label;
-        readonly bool leading;
+        readonly string label, glyph;
+        readonly bool leading, compact;
+        readonly float indent;
         readonly Action<bool> changed;
 
         internal ToggleRow(Window w, string label, string sub, bool leading, bool on, Action<bool> changed) : base(w, true)
@@ -251,6 +255,13 @@ internal static partial class GlowSettings
             Checkable = true;
             AccChecked = on;
             AccAction = "Toggle";
+        }
+
+        internal ToggleRow(Window w, WaitKind kind, string glyph, string label, string caption, float indent, string accName,
+                           bool on, Action<bool> changed) : this(w, label, caption, false, on, changed)
+        {
+            Group = kind; this.glyph = glyph; this.indent = indent; compact = true;
+            AccessibleName = accName;
         }
 
         internal void SetOn(bool on)
@@ -274,12 +285,13 @@ internal static partial class GlowSettings
             return W.Approach(ref t, On ? 1 : 0, dt) ? 2 : b;
         }
 
-        internal float Natural() { return (float)Math.Ceiling(3 + 36 + 12 + W.Measure(label, F.Label) / S + 3); }
+        internal float Natural() { return (float)Math.Ceiling(3 + 40 + 12 + W.Measure(label, F.Label) / S + 3); }
 
-        RectangleF Pill { get { return L(leading ? 3 : LW - 39, (LH - 20) / 2, 36, 20); } }
+        RectangleF Pill { get { return L(leading ? 3 : LW - (compact ? 56 : 43), (LH - 20) / 2, 40, 20); } }
 
         protected override void Draw(Graphics g)
         {
+            if (compact) using (SolidBrush b = new SolidBrush(P.Line)) g.FillRectangle(b, 0, 0, Width, Hair);
             RectangleF p = Pill;
             float r = 10 * S;
             FillRound(g, Mix(P.Off, P.Accent, t), p, r);
@@ -288,92 +300,34 @@ internal static partial class GlowSettings
                 StrokeRound(g, Fade(P.Line, 1 - t), p, r, Hair);
             }
             if (t > 0) TopEdge(g, Color.FromArgb((int)(64 * t), 255, 255, 255), p, r, Hair);
-            float k = 7 * S, kx = p.X + (3 + 7 + 16 * t) * S, ky = p.Y + 10 * S;
+            float k = 7 * S, kx = p.X + (3 + 7 + 20 * t) * S, ky = p.Y + 10 * S;
             Dot(g, Color.FromArgb(50, 0, 0, 0), kx, ky + S, k + 0.5f * S);
             Dot(g, Mix(P.Knob, P.KnobOn, t), kx, ky, k);
 
-            float tx = leading ? 51 : 3, tw = leading ? LW - 54 : LW - 58;
+            if (compact) {
+                if (glyph != null) DrawText(g, glyph, F.Ic13, P.Muted, L(16, 0, 20, LH), StringAlignment.Near, StringAlignment.Center);
+                float x = glyph != null ? 48 : indent, room = LW - x - 64;
+                float lw = Math.Min(room, W.Measure(label, F.Hint) / S + 1);
+                DrawText(g, label, F.Hint, P.Text, L(x, 0, lw, LH), StringAlignment.Near, StringAlignment.Center);
+                if (Sub != null && room - lw > 24)
+                    DrawText(g, Sub, F.Caption, P.Dim, L(x + lw + 8, 0, room - lw - 8, LH), StringAlignment.Near, StringAlignment.Center);
+                return;
+            }
+            float tx = leading ? 55 : 3, tw = leading ? LW - 58 : LW - 62;
             if (Sub == null) {
                 DrawText(g, label, F.Label, P.Text, L(tx, 0, tw, LH), StringAlignment.Near, StringAlignment.Center);
             } else {    // label over hint, the pair centred in the row
                 float top = (LH - 39) / 2;
                 DrawText(g, label, F.Label, P.Text, L(tx, top, tw, 20), StringAlignment.Near, StringAlignment.Center);
-                DrawText(g, Sub, F.Hint, P.Muted, L(tx, top + 21, tw, 18), StringAlignment.Near, StringAlignment.Center);
+                DrawText(g, Sub, F.Caption, P.Muted, L(tx, top + 21, tw, 18), StringAlignment.Near, StringAlignment.Center);
             }
         }
 
         protected override void DrawFocus(Graphics g) { W.Ring(g, Pill, 10 * S); }
     }
 
-    // One channel (Glow, Sound, Toast) for one kind of wait: an icon and a
-    // label, accent-tinted when on. A check button to accessibility.
-    sealed class AlertChip : GlassControl
-    {
-        static readonly string[] Glyphs = { "\uE706", "\uE767", "\uE7E7" };
-        static readonly string[] Names = { "Glow", "Sound", "Toast" };
-        readonly WaitKind kind;
-        readonly int ch;
-        bool on;
-        float t;
-
-        internal AlertChip(Window w, WaitKind kind, int ch) : base(w, true)
-        {
-            this.kind = kind; this.ch = ch;
-            AccessibleRole = AccessibleRole.CheckButton;
-            AccessibleName = Names[ch] + (kind == WaitKind.Blocked ? " when Claude is blocked" : " when an answer is ready");
-            AccAction = "Toggle";
-            Checkable = true;
-            on = AccChecked = w.Channel(kind, ch);
-            t = on ? 1 : 0;
-        }
-
-        internal void Sync()
-        {
-            bool v = W.Channel(kind, ch);
-            if (v == on) return;
-            on = AccChecked = v;
-            Notify(AccessibleEvents.StateChange);
-            W.Kick(this);
-        }
-
-        internal override void Activate() { W.SetChannel(kind, ch, !on); }
-
-        internal override int Step(double dt, double now)
-        {
-            int b = base.Step(dt, now);
-            return W.Approach(ref t, on ? 1 : 0, dt) ? 2 : b;
-        }
-
-        // Logical width of the visual: 10 px padding, icon, 6 px, label, 10 px.
-        internal float Natural()
-        {
-            return (float)Math.Ceiling(20 + 6 + (W.Measure(Glyphs[ch], F.Ic13) + W.Measure(Names[ch], F.Hint)) / S);
-        }
-
-        RectangleF Visual { get { return L(3, 3, LW - 6, LH - 6); } }
-
-        protected override void Draw(Graphics g)
-        {
-            RectangleF v = Visual;
-            if (Down && Enabled) v.Offset(0, Hair);     // pressed: 1 px down
-            float r = 7 * S;
-            FillRound(g, Mix(P.Fill, P.ChipOn, t), v, r);
-            FillRound(g, Fade(P.Hover, HoverT), v, r);
-            FillRound(g, Color.FromArgb((int)(30 * PressT), 0, 0, 0), v, r);
-            StrokeRound(g, Mix(P.Line, P.ChipEdge, t), v, r, Hair);
-            TopEdge(g, Fade(P.Hi, t), v, r, Hair);
-            Color fg = Mix(P.Muted, P.ChipText, t);
-            float iw = W.Measure(Glyphs[ch], F.Ic13), tw = W.Measure(Names[ch], F.Hint), gap = 6 * S;
-            float x = v.X + (v.Width - (iw + gap + tw)) / 2;
-            DrawText(g, Glyphs[ch], F.Ic13, fg, new RectangleF(x, v.Y, iw + 1, v.Height), StringAlignment.Near, StringAlignment.Center);
-            DrawText(g, Names[ch], F.Hint, fg, new RectangleF(x + iw + gap, v.Y, tw + 1, v.Height), StringAlignment.Near, StringAlignment.Center);
-        }
-
-        protected override void DrawFocus(Graphics g) { W.Ring(g, Visual, 7 * S); }
-    }
-
-    // Label and mono value above a track; the thumb overhangs the track ends,
-    // so the control is 12 px wider on each side.
+    // Label and value above a track; the thumb overhangs the track ends, so
+    // the control is 12 px wider on each side.
     sealed class Slider : GlassControl
     {
         readonly string label;
@@ -440,8 +394,8 @@ internal static partial class GlowSettings
 
         protected override void Draw(Graphics g)
         {
-            DrawText(g, label, F.Label, P.Text, L(X0, 0, TrackW, 20), StringAlignment.Near, StringAlignment.Center);
-            DrawText(g, fmt(val), F.Mono, P.Muted, L(X0, 0, TrackW, 20), StringAlignment.Far, StringAlignment.Center);
+            DrawText(g, label, F.Hint, P.Text, L(X0, 0, TrackW, 20), StringAlignment.Near, StringAlignment.Center);
+            DrawText(g, fmt(val), F.Caption, P.Muted, L(X0, 0, TrackW, 20), StringAlignment.Far, StringAlignment.Center);
             FillRound(g, P.Track, L(X0, 33, TrackW, 4), 2 * S);
             FillRound(g, P.Accent, L(X0, 33, Frac * TrackW, 4), 2 * S);
             PointF c = Thumb;
@@ -459,16 +413,14 @@ internal static partial class GlowSettings
         }
     }
 
-    sealed class SwatchRow : GlassControl
+    // A group's colour: its swatch and "Colour", opening the picker under it.
+    sealed class ColourButton : GlassControl
     {
-        readonly WaitKind kind;
-        readonly string label;
-
-        internal SwatchRow(Window w, WaitKind kind, string label) : base(w, true)
+        internal ColourButton(Window w, WaitKind kind, string accName) : base(w, true)
         {
-            this.kind = kind; this.label = label;
+            Group = kind;
             AccessibleRole = AccessibleRole.PushButton;
-            AccessibleName = label + " colour";
+            AccessibleName = accName;
             AccAction = "Choose colour";
             AccValue = GlowConfig.Hex(Value);
             Expandable = true;      // its picker
@@ -481,7 +433,7 @@ internal static partial class GlowSettings
             Invalidate();
         }
 
-        Color Value { get { return kind == WaitKind.Done ? W.Cfg.DoneColor : W.Cfg.BlockedColor; } }
+        Color Value { get { return Group == WaitKind.Done ? W.Cfg.DoneColor : W.Cfg.BlockedColor; } }
 
         internal void Sync()
         {
@@ -490,101 +442,71 @@ internal static partial class GlowSettings
             Invalidate();
         }
 
-        internal override void Activate() { W.PickColor(kind); }
+        // Logical width: 4, swatch 26, 8, text, 6, chevron 10, 6.
+        internal float Natural() { return (float)Math.Ceiling(4 + 26 + 8 + W.Measure("Colour", F.Caption) / S + 6 + 10 + 6); }
 
-        protected override void Draw(Graphics g)
-        {
-            if (AccExpanded) {      // the row whose picker is open
-                FillRound(g, P.Fill, L(0, 0, LW, LH), 8 * S);
-                StrokeRound(g, Fade(P.Text, .10f), L(0, 0, LW, LH), 8 * S, Hair);
-            }
-            FillRound(g, Fade(P.Hover, Math.Max(HoverT, PressT)), L(0, 0, LW, LH), 6 * S);
-            RectangleF sw = L(8, 5, 26, 26);
-            FillRound(g, Value, sw, 6 * S);
-            StrokeRound(g, Color.FromArgb(51, 255, 255, 255), sw, 6 * S, Hair);
-            TopEdge(g, Color.FromArgb(64, 255, 255, 255), sw, 6 * S, Hair);
-            DrawText(g, label, F.Label, P.Text, L(46, 0, LW - 46 - 110, LH), StringAlignment.Near, StringAlignment.Center);
-            DrawText(g, AccExpanded ? "\uE70D" : "\uE76C", F.Ic10, P.Muted, L(LW - 20, 0, 12, LH), StringAlignment.Center, StringAlignment.Center);
-            DrawText(g, GlowConfig.Hex(Value), F.Mono, P.Muted, L(LW - 132, 0, 100, LH), StringAlignment.Far, StringAlignment.Center);
-        }
+        // Where the picker's caret points, in this control's logical px.
+        internal float SwatchCentre { get { return 3 + 4 + 13; } }
 
-        protected override void DrawFocus(Graphics g) { StrokeRound(g, P.Focus, L(0, 0, LW, LH), 6 * S, 2 * S); }
-    }
-
-    // Which colour the in-window preview (and Show on screen) uses.
-    sealed class Segmented : GlassControl
-    {
-        int sel;
-        float t;
-        readonly Action<WaitKind> changed;
-        static readonly string[] Names = { "Blocked", "Answer ready" };
-
-        internal Segmented(Window w, Action<WaitKind> changed) : base(w, true)
-        {
-            this.changed = changed;
-            AccessibleRole = AccessibleRole.PageTabList;
-            AccessibleName = "Preview colour";
-            AccValue = Names[0];
-        }
-
-        internal void SelectKind(WaitKind k) { Choose(k == WaitKind.Done ? 1 : 0); }
-
-        void Choose(int i)
-        {
-            if (i == sel) return;
-            sel = i;
-            AccValue = Names[i];
-            Notify(AccessibleEvents.ValueChange);
-            W.Kick(this);
-            if (changed != null) changed(i == 1 ? WaitKind.Done : WaitKind.Blocked);
-        }
-
-        internal override void Activate() { Choose(1 - sel); }
-        protected override bool Hits(Point p) { return false; }    // the press already chose
-        protected override void Press(Point p) { Choose(p.X < Width / 2 ? 0 : 1); }
-
-        internal override int Step(double dt, double now)
-        {
-            int b = base.Step(dt, now);
-            return W.Approach(ref t, sel, dt) ? 2 : b;
-        }
-
-        protected override bool IsInputKey(Keys k)
-        {
-            return k == Keys.Left || k == Keys.Right || k == Keys.Home || k == Keys.End || base.IsInputKey(k);
-        }
-
-        protected override void OnKeyDown(KeyEventArgs e)
-        {
-            if (e.KeyCode == Keys.Left || e.KeyCode == Keys.Home) { Choose(0); e.Handled = true; return; }
-            if (e.KeyCode == Keys.Right || e.KeyCode == Keys.End) { Choose(1); e.Handled = true; return; }
-            base.OnKeyDown(e);
-        }
+        internal override void Activate() { W.PickColor(Group); }
 
         RectangleF Visual { get { return L(3, 3, LW - 6, LH - 6); } }
 
         protected override void Draw(Graphics g)
         {
             RectangleF v = Visual;
-            FillRound(g, P.Fill, v, 7 * S);
-            StrokeRound(g, P.Line, v, 7 * S, Hair);
-            float segW = (v.Width - 4 * S) / 2;
-            RectangleF pill = new RectangleF(v.X + 2 * S + t * segW, v.Y + 2 * S, segW, v.Height - 4 * S);
-            FillRound(g, Color.FromArgb(40, 0, 0, 0), new RectangleF(pill.X, pill.Y + S, pill.Width, pill.Height), 5 * S);
-            FillRound(g, P.FillOn, pill, 5 * S);
-            TopEdge(g, P.Hi, pill, 5 * S, Hair);
-            for (int i = 0; i < 2; i++) {
-                RectangleF cell = new RectangleF(v.X + 2 * S + i * segW, v.Y, segW, v.Height);
-                float tw = W.Measure(Names[i], F.Hint), cw = 13 * S + tw;
-                float x = cell.X + (cell.Width - cw) / 2;
-                Dot(g, i == 0 ? W.Cfg.BlockedColor : W.Cfg.DoneColor, x + 3.5f * S, cell.Y + cell.Height / 2, 3.5f * S);
-                Color fg = Mix(P.Muted, P.SelText, 1 - Math.Min(1, Math.Abs(t - i)));
-                DrawText(g, Names[i], F.Hint, fg, new RectangleF(x + 13 * S, cell.Y, tw + 1, cell.Height), StringAlignment.Near, StringAlignment.Center);
-            }
-            if (HoverT > 0) FillRound(g, Fade(P.Hover, HoverT * .6f), v, 7 * S);
+            if (AccExpanded) FillRound(g, P.Fill, v, 6 * S);
+            FillRound(g, Fade(P.Hover, Math.Max(HoverT, PressT)), v, 6 * S);
+            RectangleF sw = L(7, (LH - 26) / 2, 26, 26);
+            FillRound(g, Value, sw, 6 * S);
+            StrokeRound(g, Color.FromArgb(51, 255, 255, 255), sw, 6 * S, Hair);
+            TopEdge(g, Color.FromArgb(64, 255, 255, 255), sw, 6 * S, Hair);
+            Color fg = Mix(P.Dim, P.Muted, HoverT);
+            DrawText(g, "Colour", F.Caption, fg, L(41, 0, LW - 41 - 22, LH), StringAlignment.Near, StringAlignment.Center);
+            DrawText(g, AccExpanded ? "\uE70D" : "\uE76C", F.Ic9, fg, L(LW - 19, 0, 10, LH), StringAlignment.Center, StringAlignment.Center);
         }
 
-        protected override void DrawFocus(Graphics g) { W.Ring(g, Visual, 7 * S); }
+        protected override void DrawFocus(Graphics g) { W.Ring(g, Visual, 6 * S); }
+    }
+
+    // A disclosure row: an icon, a label, a quiet summary of what's inside, and
+    // a chevron. The outline around it (and what it opens) is the window's.
+    sealed class FoldRow : GlassControl
+    {
+        readonly string glyph, label;
+        readonly Action toggle;
+        internal string Summary = "";
+
+        internal FoldRow(Window w, string glyph, string label, Action toggle) : base(w, true)
+        {
+            this.glyph = glyph; this.label = label; this.toggle = toggle;
+            AccessibleRole = AccessibleRole.PushButton;
+            AccessibleName = label;
+            AccAction = "Expand";
+            Expandable = true;
+        }
+
+        internal void SetOpen(bool open)
+        {
+            if (AccExpanded == open) return;
+            AccExpanded = open;
+            AccAction = open ? "Collapse" : "Expand";
+            Notify(AccessibleEvents.StateChange);
+            Invalidate();
+        }
+
+        internal override void Activate() { if (toggle != null) toggle(); }
+
+        protected override void Draw(Graphics g)
+        {
+            FillRound(g, Fade(P.Hover, Math.Max(HoverT, PressT)), L(1, 1, LW - 2, LH - 2), 7 * S);
+            DrawText(g, glyph, F.Ic13, P.Muted, L(16, 0, 20, LH), StringAlignment.Near, StringAlignment.Center);
+            DrawText(g, label, F.Hint, P.Text, L(48, 0, LW - 48 - 40, LH), StringAlignment.Near, StringAlignment.Center);
+            DrawText(g, Summary, F.Caption, P.Dim, L(48, 0, LW - 48 - 40, LH), StringAlignment.Far, StringAlignment.Center);
+            DrawText(g, AccExpanded ? "\uE70D" : "\uE76C", F.Ic9, P.Muted, L(LW - 28, 0, 12, LH), StringAlignment.Center, StringAlignment.Center);
+        }
+
+        protected override void DrawFocus(Graphics g) { W.Ring(g, L(3, 3, LW - 6, LH - 6), 6 * S); }
     }
 
     // A miniature screen with the glow at its edges, breathing like the real one
@@ -779,17 +701,19 @@ internal static partial class GlowSettings
     sealed class StatusLine : GlassControl
     {
         St st = St.None;
-        string head = "", meta = "";
+        string head = "";
 
         internal StatusLine(Window w) : base(w, false) { AccessibleRole = AccessibleRole.StaticText; }
 
         bool Live { get { return W.Motion && (st == St.Running || st == St.Starting); } }
 
-        internal void Set(St s, string head, string meta)
+        internal void Set(St s, string head, string detail)
         {
-            if (s == st && head == this.head && meta == this.meta) return;
-            st = s; this.head = head; this.meta = meta;
-            AccessibleName = meta.Length > 0 ? head + ", " + meta : head;
+            if (s == st && head == this.head && detail == AccessibleDescription) return;
+            st = s; this.head = head;
+            AccessibleName = head;
+            AccessibleDescription = detail;
+            W.Tips.SetToolTip(this, string.IsNullOrEmpty(detail) ? null : detail);
             Notify(AccessibleEvents.NameChange);
             Sync();
         }
@@ -804,7 +728,7 @@ internal static partial class GlowSettings
 
         protected override void Draw(Graphics g)
         {
-            float cx = 12 * S, cy = LH / 2 * S, r = 4 * S;
+            float cx = 12 * S, cy = LH / 2 * S, r = 5 * S;
             double now = Window.Now();
             switch (st) {
                 case St.Running:
@@ -825,26 +749,27 @@ internal static partial class GlowSettings
                     break;
             }
             if (DotArea.Contains(Clip)) return;
-            DrawText(g, head, F.Label, P.Text, L(26, 0, 200, LH), StringAlignment.Near, StringAlignment.Center);
-            DrawText(g, meta, F.Mono, P.Muted, L(26, 0, LW - 34, LH), StringAlignment.Far, StringAlignment.Center);
+            DrawText(g, head, F.Title, P.Text, L(28, 0, LW - 28, LH), StringAlignment.Near, StringAlignment.Center);
         }
     }
 
-    // One quiet line: hooks wired and the last signal, or which folder isn't
-    // wired. The folder paths are in the tooltip and the accessible description.
+    // "Connected to Claude Code" in one quiet line, or, when a Claude Code
+    // folder isn't wired, a tinted box that says so plainly. The folders and
+    // the last signal are its tooltip and accessible description.
     sealed class HealthLine : GlassControl
     {
-        bool ok = true;
-        string[] parts = new string[0];     // even: text, odd: a number (mono)
+        internal bool Ok = true;
+        string body = "";
+        const string Problem = "Not connected to Claude Code";
 
         internal HealthLine(Window w) : base(w, false) { AccessibleRole = AccessibleRole.StaticText; }
 
-        internal void Set(bool ok, string[] parts, string detail)
+        internal void Set(bool ok, string body, string detail)
         {
-            string name = string.Concat(parts);
-            if (ok == this.ok && name == AccessibleName && detail == AccessibleDescription) return;
-            this.ok = ok;
-            this.parts = parts;
+            string name = ok ? "Connected to Claude Code" : Problem + ": " + body;
+            if (ok == Ok && name == AccessibleName && detail == AccessibleDescription) return;
+            Ok = ok;
+            this.body = body;
             AccessibleName = name;
             AccessibleDescription = detail;
             W.Tips.SetToolTip(this, detail);
@@ -852,27 +777,26 @@ internal static partial class GlowSettings
             Invalidate();
         }
 
-        // Not disposed: Font.FontFamily hands back the font's own family object.
-        static float Metric(Font f, bool ascent)
+        internal float HeightFor(float width)
         {
-            FontFamily ff = f.FontFamily;
-            return f.Size * (ascent ? ff.GetCellAscent(f.Style) : ff.GetCellDescent(f.Style)) / ff.GetEmHeight(f.Style);
+            return Ok ? 18 : 10 + 20 + 2 + W.Wrap(body, F.Caption, width - 48).Count * 16 + 10;
         }
 
         protected override void Draw(Graphics g)
         {
-            Color c = ok ? P.Muted : P.Error;
-            DrawText(g, ok ? "\uE73E" : "\uE7BA", F.Ic12, c, L(0, 0, 18, LH), StringAlignment.Near, StringAlignment.Center);
-            // Text and numbers in two fonts share one baseline, centred on the text.
-            float baseline = (LH * S + Metric(F.Hint, true) - Metric(F.Hint, false)) / 2;
-            float x = 18 * S, right = LW * S;
-            for (int i = 0; i < parts.Length && x < right; i++) {
-                Font f = i % 2 == 1 ? F.Mono : F.Hint;
-                float w = i == parts.Length - 1 ? right - x : W.Measure(parts[i], f);
-                float top = baseline - Metric(f, true);
-                DrawText(g, parts[i], f, c, new RectangleF(x, top, Math.Max(1, w + 1), LH * S), StringAlignment.Near, StringAlignment.Near);
-                x += w;
+            if (Ok) {
+                DrawText(g, "\uE73E", F.Ic10, P.Dim, L(1, 0, 16, LH), StringAlignment.Near, StringAlignment.Center);
+                DrawText(g, "Connected to Claude Code", F.Caption, P.Dim, L(20, 0, LW - 20, LH), StringAlignment.Near, StringAlignment.Center);
+                return;
             }
+            RectangleF box = L(0, 0, LW, LH);
+            FillRound(g, Fade(P.Warn, P.Dark ? .08f : .14f), box, 6 * S);
+            StrokeRound(g, Fade(P.Warn, .30f), box, 6 * S, Hair);
+            DrawText(g, "\uE7BA", F.Ic13, P.Warn, L(12, 10, 20, 20), StringAlignment.Near, StringAlignment.Center);
+            DrawText(g, Problem, F.Label, P.Warn, L(36, 10, LW - 48, 20), StringAlignment.Near, StringAlignment.Center);
+            List<string> lines = W.Wrap(body, F.Caption, LW - 48);
+            for (int i = 0; i < lines.Count; i++)
+                DrawText(g, lines[i], F.Caption, P.Muted, L(36, 32 + i * 16, LW - 48, 16), StringAlignment.Near, StringAlignment.Center);
         }
     }
 
@@ -886,7 +810,7 @@ internal static partial class GlowSettings
         readonly Action act;
         internal bool Advice;       // the warning tone, for advice rather than errors
         Color Tone { get { return Advice ? P.Warn : P.Error; } }
-        const float LineH = 19;     // 13 px at ~1.45
+        const float LineH = 20;     // 14 px at ~1.45
 
         internal ErrorLine(Window w, string glyph, string link, Action act) : base(w, link != null)
         {
@@ -961,7 +885,7 @@ internal static partial class GlowSettings
             Cursor = Cursors.Hand;
             Update(s);
             W.Tips.SetToolTip(this, (string.IsNullOrEmpty(s.Project) ? s.Name : s.Project)
-                + "\nClick to go to this session. The x, or Delete, dismisses it.");
+                + "\nClick to go to its window. The x, or Delete, dismisses it.");
         }
 
         // Name is Claude's own session name when it has one; the tooltip keeps
@@ -973,7 +897,7 @@ internal static partial class GlowSettings
             Key = ns.Key;
             // A failed jump says so in place of the age, for 3 s.
             string m = noted && unchecked(Environment.TickCount - noteUntil) < 0 ? "couldn't find its window"
-                : (ns.Kind == WaitKind.Blocked ? "blocked" : "answer ready") + " \u00B7 " + Age(ns.Age);
+                : (ns.Kind == WaitKind.Blocked ? "needs you" : "finished") + " \u00B7 " + Age(ns.Age);
             AccessibleName = "Go to " + ns.Name;
             if (renamed) Invalidate();
             if (m == meta) return;
@@ -1032,8 +956,8 @@ internal static partial class GlowSettings
             }
             FillRound(g, Fade(P.Hover, HoverT), L(0, 0, LW, LH), 6 * S);
             Dot(g, s.Kind == WaitKind.Blocked ? W.Cfg.BlockedColor : W.Cfg.DoneColor, 14 * S, 18 * S, 4 * S);
-            DrawText(g, s.Name, F.Label, P.Text, L(30, 8, LW - 76, 20), StringAlignment.Near, StringAlignment.Center);
-            DrawText(g, meta, F.Mono, P.Muted, L(30, 29, LW - 76, 17), StringAlignment.Near, StringAlignment.Center);
+            DrawText(g, s.Name, F.Hint, P.Text, L(30, 8, LW - 76, 20), StringAlignment.Near, StringAlignment.Center);
+            DrawText(g, meta, F.Caption, P.Dim, L(30, 29, LW - 76, 17), StringAlignment.Near, StringAlignment.Center);
             RectangleF x = X;
             FillRound(g, Mix(Fade(P.FillOn, HoverT), Color.FromArgb(40, 0, 0, 0), PressT * .5f), x, 5 * S);
             DrawText(g, "\uE711", F.Ic9, Mix(P.Muted, P.Text, HoverT), x, StringAlignment.Center, StringAlignment.Center);
