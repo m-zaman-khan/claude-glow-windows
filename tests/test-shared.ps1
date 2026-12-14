@@ -9,7 +9,14 @@ $refs = if ($PSVersionTable.PSEdition -eq 'Core') {
       'System.Diagnostics.Process', 'System.Runtime.InteropServices', 'System.ComponentModel.Primitives',
       'System.Text.Encoding.CodePages', 'System.Text.Encoding.Extensions', 'System.Console', 'System.Text.RegularExpressions')
 } else { @('System.Drawing') }
-Add-Type -Path (Join-Path $here 'GlowShared.cs') -ReferencedAssemblies $refs
+try { Add-Type -Path (Join-Path $here 'GlowShared.cs') -ReferencedAssemblies $refs }
+catch {
+    if ($env:GITHUB_ACTIONS) {
+        ($_ | Out-String) -split "`r?`n" | Where-Object { $_ -match 'error CS' } | Select-Object -First 5 |
+            ForEach-Object { Write-Host "::error title=test-shared.ps1 compile::$($_.Trim())" }
+    }
+    throw
+}
 
 $script:fail = 0
 function Check([string] $name, [bool] $ok) {
