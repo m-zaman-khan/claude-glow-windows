@@ -323,6 +323,43 @@ function Unregister-GlowProtocol {
     Remove-Item -LiteralPath "$ClassesRoot\$Scheme" -Recurse -Force -ErrorAction SilentlyContinue
 }
 
+function Register-GlowUninstallEntry {
+    # Claude Code Glow in Windows Settings > Apps, for this user, removed with
+    # the uninstaller kept in the state dir.
+    param(
+        [Parameter(Mandatory)] [string] $ExePath,
+        [Parameter(Mandatory)] [string] $StateDir,
+        [string] $UninstallRoot = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall'
+    )
+    $key = "$UninstallRoot\ClaudeCodeGlow"
+    $run = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "{0}"' -f (Join-Path $StateDir 'uninstall.ps1')
+    if (-not (Test-Path -LiteralPath $key)) { New-Item -Path $key -Force | Out-Null }
+    $strings = [ordered] @{
+        DisplayName = 'Claude Code Glow'; DisplayIcon = "$ExePath,0"; Publisher = 'claude-glow'
+        InstallLocation = $StateDir; InstallDate = (Get-Date -Format 'yyyyMMdd')
+        UninstallString = "$run -Wait"; QuietUninstallString = $run
+        URLInfoAbout = 'https://github.com/m-zaman-khan/claude-glow-windows'
+    }
+    foreach ($n in $strings.Keys) { New-ItemProperty -LiteralPath $key -Name $n -PropertyType String -Value $strings[$n] -Force | Out-Null }
+    foreach ($n in 'NoModify', 'NoRepair') { New-ItemProperty -LiteralPath $key -Name $n -PropertyType DWord -Value 1 -Force | Out-Null }
+    $kb = [int][Math]::Ceiling(((Get-Item -LiteralPath $ExePath -ErrorAction SilentlyContinue).Length + 0) / 1KB)
+    if ($kb -gt 0) { New-ItemProperty -LiteralPath $key -Name 'EstimatedSize' -PropertyType DWord -Value $kb -Force | Out-Null }
+}
+
+function Unregister-GlowUninstallEntry {
+    param([string] $UninstallRoot = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall')
+    Remove-Item -LiteralPath "$UninstallRoot\ClaudeCodeGlow" -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+function Copy-GlowUninstaller {
+    # uninstall.ps1 and its library, beside Glow.exe, so the app and Windows
+    # can uninstall after the clone or the download is gone.
+    param([Parameter(Mandatory)] [string] $SourceRoot, [Parameter(Mandatory)] [string] $StateDir)
+    New-Item -ItemType Directory -Path (Join-Path $StateDir 'scripts') -Force | Out-Null
+    Copy-Item -LiteralPath (Join-Path $SourceRoot 'uninstall.ps1') -Destination (Join-Path $StateDir 'uninstall.ps1') -Force
+    Copy-Item -LiteralPath (Join-Path $SourceRoot 'scripts\hooks-lib.ps1') -Destination (Join-Path $StateDir 'scripts\hooks-lib.ps1') -Force
+}
+
 function Get-GlowHookPair {
     # The on/done/off/end hook entries for a launcher, in exec form (command +
     # args), so a space in the profile path needs no quoting.

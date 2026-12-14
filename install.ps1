@@ -254,6 +254,11 @@ is disabled or damaged. Re-run with -Verbose to see the compiler output.
         New-GlowShortcut -Path $startMenuLink -Target $exe -Arguments '--settings' -Description $description -Icon $exe
         Complete-Step 'Claude Code Glow, opens Settings'
 
+        Start-Step 'Apps list' 'Windows Settings'
+        Copy-GlowUninstaller -SourceRoot $here -StateDir $stateDir
+        Register-GlowUninstallEntry -ExePath $exe -StateDir $stateDir
+        Complete-Step 'uninstall from Windows Settings > Apps'
+
         Start-Step 'Autostart' 'Startup folder'
         if ($NoAutoStart) {
             Complete-Step 'skipped (-NoAutoStart)' 'skip'
@@ -289,6 +294,6 @@ is disabled or damaged. Re-run with -Verbose to see the compiler output.
     Write-Host ''
     Write-Host '    Settings   ' -NoNewline -ForegroundColor DarkGray; Write-Host 'Start menu > Claude Code Glow'
     Write-Host '    Try it     ' -NoNewline -ForegroundColor DarkGray; Write-Host "New-Item -ItemType File -Force '$flagPath'"
-    Write-Host '    Uninstall  ' -NoNewline -ForegroundColor DarkGray; Write-Host ("powershell -ExecutionPolicy Bypass -File '{0}'" -f (Join-Path $here 'uninstall.ps1'))
+    Write-Host '    Uninstall  ' -NoNewline -ForegroundColor DarkGray; Write-Host 'Settings > More > Uninstall, or Windows Settings > Apps'
     Write-Host ''
 }

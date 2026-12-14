@@ -8,11 +8,16 @@
 #>
 #Requires -Version 5.1
 [CmdletBinding()]
-param()
+param(
+    # Keep the window open at the end, for when the app or Windows started it.
+    [switch] $Wait
+)
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 . (Join-Path $root 'scripts\hooks-lib.ps1')
+# This copy may live in the folder it deletes, and Windows won't delete a working directory.
+Set-Location -LiteralPath $env:TEMP
 
 $rich = -not [Console]::IsOutputRedirected -and ($env:WT_SESSION -or $env:TERM_PROGRAM -eq 'vscode')
 $mark = if ($rich) { @{ ok = [char]0x2713; skip = [char]0x2013; fail = [char]0x2717 } } else { @{ ok = '+'; skip = '-'; fail = 'x' } }
@@ -63,6 +68,9 @@ Remove-Item -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Notifi
             -Recurse -Force -ErrorAction SilentlyContinue
 Write-Step 'Toasts' 'unregistered'
 
+Unregister-GlowUninstallEntry
+Write-Step 'Apps list' 'removed from Windows Settings'
+
 # WSL hooks too, whether or not install ran with -Wsl.
 $distro = Get-WslDefaultDistro
 if ($distro) {
@@ -98,3 +106,7 @@ Write-Host ''
 Write-Host '  Removed. ' -NoNewline -ForegroundColor Green
 Write-Host 'Open Claude Code sessions drop the hooks on their own.'
 Write-Host ''
+if ($Wait -and -not [Console]::IsInputRedirected) {
+    Write-Host '  Press any key to close this window.' -ForegroundColor DarkGray
+    [void][Console]::ReadKey($true)
+}

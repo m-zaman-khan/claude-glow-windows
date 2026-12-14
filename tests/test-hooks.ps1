@@ -596,6 +596,20 @@ foreach ($cmd in 'Register-GlowProtocol', 'Unregister-GlowProtocol') {
 foreach ($cmd in 'Register-GlowToastApp', 'Unregister-GlowToastApp', 'Register-GlowProtocol', 'Unregister-GlowProtocol') {
     Assert "$cmd defaults to HKCU:\Software\Classes" ((Get-ParamDefault $cmd 'ClassesRoot') -eq 'HKCU:\Software\Classes')
 }
+foreach ($cmd in 'Register-GlowUninstallEntry', 'Unregister-GlowUninstallEntry') {
+    Assert "$cmd defaults to the per-user Uninstall key" ((Get-ParamDefault $cmd 'UninstallRoot') -eq 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall')
+}
+
+# The uninstaller is kept in the state dir, so it works after the clone or download is gone.
+$keep = Join-Path ([IO.Path]::GetTempPath()) ('glow-keep-' + [Guid]::NewGuid().ToString('N'))
+try {
+    Copy-GlowUninstaller -SourceRoot (Split-Path -Parent $PSScriptRoot) -StateDir $keep
+    Assert 'Copy-GlowUninstaller keeps uninstall.ps1 and its library' (
+        (Test-Path -LiteralPath (Join-Path $keep 'uninstall.ps1')) -and (Test-Path -LiteralPath (Join-Path $keep 'scripts\hooks-lib.ps1')))
+} finally { Remove-Item -LiteralPath $keep -Recurse -Force -ErrorAction SilentlyContinue }
+$uninstallAst = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path (Split-Path -Parent $PSScriptRoot) 'uninstall.ps1'), [ref]$null, [ref]$null)
+Assert 'uninstall.ps1 takes -Wait, to stay open when started from the app' (
+    @($uninstallAst.ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -eq 'Wait' }).Count -eq 1)
 
 $classes = "HKCU:\Software\claude-glow-test-$([Guid]::NewGuid().ToString('N'))"
 $fakeExe = 'C:\Users\test user\AppData\Local\claude-glow\Glow.exe'
@@ -637,6 +651,26 @@ try {
     Assert 'an empty scheme is refused'                   ($threw -and (Test-Path -LiteralPath $classes))
     $threw = $false; try { Unregister-GlowToastApp -AppId '' -ClassesRoot $classes } catch { $threw = $true }
     Assert 'an empty app id is refused'                   ($threw -and (Test-Path -LiteralPath "$classes\AppUserModelId"))
+
+    # The entry in Windows Settings > Apps, pointing at the uninstaller kept in the state dir.
+    $state = 'C:\Users\test user\AppData\Local\claude-glow'
+    $entry = "$classes\ClaudeCodeGlow"
+    Register-GlowUninstallEntry -ExePath $fakeExe -StateDir $state -UninstallRoot $classes
+    Register-GlowUninstallEntry -ExePath $fakeExe -StateDir $state -UninstallRoot $classes    # re-install
+    $u = Get-Item -LiteralPath $entry -ErrorAction SilentlyContinue
+    Assert 'installed-apps entry at ClaudeCodeGlow'          ($null -ne $u)
+    Assert '  DisplayName "Claude Code Glow"'                 ($u -and $u.GetValue('DisplayName') -eq 'Claude Code Glow')
+    Assert '  DisplayIcon is the exe, icon 0'                 ($u -and $u.GetValue('DisplayIcon') -eq "$fakeExe,0")
+    Assert '  UninstallString runs the kept uninstaller and waits' ($u -and $u.GetValue('UninstallString') -eq
+        'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\Users\test user\AppData\Local\claude-glow\uninstall.ps1" -Wait')
+    Assert '  QuietUninstallString runs it without waiting'   ($u -and $u.GetValue('QuietUninstallString') -eq
+        'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\Users\test user\AppData\Local\claude-glow\uninstall.ps1"')
+    Assert '  InstallLocation is the state dir'               ($u -and $u.GetValue('InstallLocation') -eq $state)
+    Assert '  no Modify or Repair buttons'                    ($u -and $u.GetValue('NoModify') -eq 1 -and $u.GetValue('NoRepair') -eq 1)
+    Unregister-GlowUninstallEntry -UninstallRoot $classes
+    Assert 'Unregister-GlowUninstallEntry removes it'         (-not (Test-Path -LiteralPath $entry))
+    $threw = $false; try { Unregister-GlowUninstallEntry -UninstallRoot $classes } catch { $threw = $true }
+    Assert '  and is quiet when it is already gone'           (-not $threw)
 } finally {
     Remove-Item -LiteralPath $classes -Recurse -Force -ErrorAction SilentlyContinue
 }
