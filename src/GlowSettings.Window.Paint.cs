@@ -51,7 +51,7 @@ internal static partial class GlowSettings
         // One window-sized buffer serves every paint.
         Surface buffer;
 
-        internal void Buffered(PaintEventArgs e, Point origin, Action<Graphics> local)
+        internal void Buffered(PaintEventArgs e, Point origin, Action<Graphics> local, bool backdrop = true)
         {
             Rectangle r = e.ClipRectangle;
             if (r.Width <= 0 || r.Height <= 0 || Pal == null || F == null) return;
@@ -62,12 +62,11 @@ internal static partial class GlowSettings
             }
             using (Graphics g = Graphics.FromImage(buffer.View)) {
                 g.SetClip(new Rectangle(0, 0, r.Width, r.Height));
-                g.CompositingMode = CompositingMode.SourceCopy;
-                g.FillRectangle(Brushes.Transparent, 0, 0, r.Width, r.Height);
-                g.CompositingMode = CompositingMode.SourceOver;
                 g.TextRenderingHint = TextHint;
-                g.TranslateTransform(-r.X - origin.X, -r.Y - origin.Y);
-                PaintBackdrop(g, new Rectangle(r.X + origin.X, r.Y + origin.Y, r.Width, r.Height));
+                if (backdrop) {
+                    g.TranslateTransform(-r.X - origin.X, -r.Y - origin.Y);
+                    PaintBackdrop(g, new Rectangle(r.X + origin.X, r.Y + origin.Y, r.Width, r.Height));
+                }
                 if (local != null) {
                     g.ResetTransform();
                     g.TranslateTransform(-r.X, -r.Y);
@@ -79,7 +78,19 @@ internal static partial class GlowSettings
             buffer.BlitTo(e.Graphics, r);
         }
 
-        protected override void OnPaint(PaintEventArgs e) { Buffered(e, Point.Empty, null); }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            if (!UnderPicker(this, e.ClipRectangle)) Buffered(e, Point.Empty, null);
+        }
+
+        // Whether the open picker hides all of clip (in c's pixels). Painting it
+        // would be wasted; it's repainted when the picker closes.
+        internal bool UnderPicker(Control c, Rectangle clip)
+        {
+            if (!pickPanel.Visible || c == pickPanel || pickParts.Contains(c as GlassControl)) return false;
+            if (c != this) clip.Offset(c.Location);
+            return pickPanel.Bounds.Contains(clip);
+        }
 
         // Tint, the lifted left pane, hairlines between sections (never cards),
         // and the static text. Clip is in window pixels.
@@ -87,7 +98,10 @@ internal static partial class GlowSettings
         {
             Palette p = Pal;
             int h = Hair;
+            // Copied, not blended: this is the first layer, so no separate clear.
+            g.CompositingMode = CompositingMode.SourceCopy;
             Fill(g, p.Base, clip);
+            g.CompositingMode = CompositingMode.SourceOver;
             Fill(g, p.Pane, R(0, 0, Split, Hgt));
             Fill(g, p.Line, new Rectangle(Px((Split - 1) * S), 0, h, Px(Hgt * S)));
             Fill(g, p.Line, new Rectangle(0, 0, Px(760 * S), h));
@@ -139,13 +153,21 @@ internal static partial class GlowSettings
             float rad = 12 * S;
             SmoothingMode sm = g.SmoothingMode;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            if (!p.HC) {        // a soft shadow, offset down; it fades in with the panel
-                int a = (int)((p.Dark ? 12 : 5) * (PopAnimating ? PopT : 1));
-                for (int i = 1; i <= 8 && a > 0; i++) {
+            int a = p.HC ? 0 : (int)((p.Dark ? 12 : 5) * (PopAnimating ? PopT : 1));
+            // A soft shadow, offset down, fading in with the panel. The panel's
+            // fill below wipes it inside, so skip that part: eight antialiased
+            // fills over the whole panel cost milliseconds a paint.
+            RectangleF inner = RectangleF.Inflate(r, -rad - 1, -rad - 1);
+            if (a > 0 && !inner.Contains(clip)) {
+                Region keep = g.Clip;
+                g.SetClip(inner, CombineMode.Exclude);
+                for (int i = 1; i <= 8; i++) {
                     RectangleF sr = RectangleF.Inflate(r, i * 1.5f * S, i * 1.5f * S);
                     sr.Offset(0, (6 + i) * S);
                     FillRound(g, Color.FromArgb(a, 0, 0, 0), sr, rad + i * 1.5f * S);
                 }
+                g.Clip = keep;
+                keep.Dispose();
             }
             using (GraphicsPath path = PanelPath(r, rad)) {
                 Region keep = g.Clip;

@@ -256,6 +256,11 @@ internal static partial class GlowSettings
 
         // While it fades the panel shows what lies under it, then the picker
         // over that at the fade's opacity, sliding the last 4 px down on open.
+        internal bool PopCovers(Size s)
+        {
+            return PopAnimating && popUnder != null && popOver != null && popUnder.Width >= s.Width && popUnder.Height >= s.Height;
+        }
+
         internal void DrawPop(Graphics g)
         {
             if (!PopAnimating || popUnder == null || popOver == null) return;
@@ -311,6 +316,8 @@ internal static partial class GlowSettings
         internal PickerPanel(Window w) : base(w, false) { AccessibleRole = AccessibleRole.Dialog; }
         internal override int Step(double dt, double now) { return W.PopStep(dt); }
         protected override void Draw(Graphics g) { W.DrawPop(g); }
+        // The snapshots replace every pixel, so the backdrop under them is skipped.
+        protected override void OnPaint(PaintEventArgs e) { W.Buffered(e, Location, Draw, !W.PopCovers(Size)); }
     }
 
     // -------------------------------------------------------- palette swatch

@@ -52,6 +52,7 @@ internal static partial class GlowSettings
         protected override void OnPaint(PaintEventArgs e)
         {
             Clip = e.ClipRectangle;
+            if (W.UnderPicker(this, Clip)) return;
             W.Buffered(e, Location, delegate (Graphics g) {
                 Draw(g);
                 if (Focused && ShowFocusCues) DrawFocus(g);
@@ -609,13 +610,14 @@ internal static partial class GlowSettings
     // pixels at the current alpha, so breathing costs next to nothing.
     sealed class PreviewScreen : GlassControl
     {
-        int[] still, glow, frame, lit;
+        int[] still, glow, frame, lit;      // lit: indexes of the glow's pixels, litCount of them
+        int litCount;
         Surface shown;
         Palette keyPal;
+        Size keySize;
         Color keyColor;
         double keyIntensity;
         int keyThickness;
-        Size keySize;
 
         internal PreviewScreen(Window w) : base(w, false)
         {
@@ -636,15 +638,16 @@ internal static partial class GlowSettings
         {
             if (P == null || F == null || Width <= 0 || Height <= 0) return;
             Color c = GlowColor;
-            if (still == null || keyPal != P || keyColor != c || keyIntensity != W.Cfg.Intensity
-                || keyThickness != W.Cfg.Thickness || keySize != Size) Render(c);
+            bool newStill = still == null || keyPal != P || keySize != Size;
+            if (newStill) RenderStill();
+            if (newStill || keyColor != c || keyIntensity != W.Cfg.Intensity || keyThickness != W.Cfg.Thickness) RenderGlow(c);
 
             // Same curve as the overlay: 0.75 + 0.25 cos, so 50-100% of intensity.
+            // Outside the glow, frame already holds the still picture.
             double breath = Breathing ? 0.75 + 0.25 * Math.Cos(2 * Math.PI * Window.Now() / W.Cfg.PulseMs) : 1;
             int k = (int)Math.Round(breath * 256);
-            Array.Copy(still, frame, still.Length);
-            foreach (int i in lit) {
-                int gp = glow[i], bp = frame[i];
+            for (int n = 0; n < litCount; n++) {
+                int i = lit[n], gp = glow[i], bp = still[i];
                 int ga = (int)((uint)gp >> 24) * k >> 8, gr = ((gp >> 16) & 255) * k >> 8;
                 int gg = ((gp >> 8) & 255) * k >> 8, gb = (gp & 255) * k >> 8, inv = 255 - ga;
                 frame[i] = ((ga + ((int)((uint)bp >> 24) * inv + 127) / 255) << 24)
@@ -658,9 +661,12 @@ internal static partial class GlowSettings
             shown.BlitTo(e.Graphics, r, r.X, r.Y);
         }
 
-        void Render(Color c)
+        // The still picture changes only with the theme and the size. A colour,
+        // intensity or thickness change (every step of a drag) redraws only the
+        // glow, into the same arrays.
+        void RenderStill()
         {
-            keyPal = P; keyColor = c; keyIntensity = W.Cfg.Intensity; keyThickness = W.Cfg.Thickness; keySize = Size;
+            keyPal = P; keySize = Size;
             if (shown != null) shown.Dispose();
             shown = new Surface(Width, Height);
             using (Graphics g = Graphics.FromImage(shown.View)) {
@@ -671,27 +677,31 @@ internal static partial class GlowSettings
                 g.PixelOffsetMode = PixelOffsetMode.Half;
                 DrawStill(g);
             }
-            still = Pixels(shown.View);
+            int n = Width * Height;
+            still = new int[n]; glow = new int[n]; frame = new int[n]; lit = new int[n];
+            Pixels(shown.View, still);
+        }
+
+        void RenderGlow(Color c)
+        {
+            keyColor = c; keyIntensity = W.Cfg.Intensity; keyThickness = W.Cfg.Thickness;
             using (Graphics g = Graphics.FromImage(shown.View)) {
                 g.Clear(Color.Transparent);
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.PixelOffsetMode = PixelOffsetMode.Half;
                 DrawGlow(g, c);
             }
-            glow = Pixels(shown.View);
-            frame = new int[still.Length];
-            List<int> on = new List<int>();
-            for (int i = 0; i < glow.Length; i++) if (glow[i] != 0) on.Add(i);
-            lit = on.ToArray();
+            Pixels(shown.View, glow);
+            Array.Copy(still, frame, still.Length);
+            litCount = 0;
+            for (int i = 0; i < glow.Length; i++) if (glow[i] != 0) lit[litCount++] = i;
         }
 
-        static int[] Pixels(Bitmap b)
+        static void Pixels(Bitmap b, int[] into)
         {
             BitmapData d = b.LockBits(new Rectangle(0, 0, b.Width, b.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppPArgb);
-            int[] px = new int[b.Width * b.Height];
-            Marshal.Copy(d.Scan0, px, 0, px.Length);
+            Marshal.Copy(d.Scan0, into, 0, into.Length);
             b.UnlockBits(d);
-            return px;
         }
 
         RectangleF Screen { get { return L(0, 0, LW, 164); } }
