@@ -25,6 +25,10 @@ Everything is per-user. Nothing needs admin rights, and nothing outside this lis
 
 - **No prebuilt binary.** `Glow.exe` is compiled on your machine from the sources in `src/` by the .NET Framework's own `csc.exe`. The one-line installer downloads this repository's source archive from GitHub over HTTPS and nothing else.
 - **No network access at runtime.** The overlay, settings window and hooks never open a connection.
-- **The `claude-glow:` link is untrusted input.** Any web page or program can open a `claude-glow:` link. `Glow.exe --uri` accepts only `jump` with a session id that matches a running Claude Code session, plus `settings`. Anything else is ignored.
+- **The `claude-glow:` link is untrusted input.** Any web page or program can open a `claude-glow:` link. `Glow.exe --uri` ignores every argument after the link, so a crafted link can't add switches. It understands two links:
+  - `jump`, with a session id of letters, digits, `.`, `_` and `-` (at most 128 characters). The id is only looked up among Claude Code's own session files.
+  - `settings`, which opens the settings window. So does anything else.
+
+  A `-StateDir` that is a UNC path, or isn't a valid path, falls back to the default directory, so a link can't point the app at a network share.
 - **Claude Code's files are read, never written.** The overlay reads `sessions\<pid>.json` to find session windows and detect ended sessions.
 - **Privacy.** The log and toasts name sessions by project folder only. Session titles, which Claude Code often derives from your prompts, never reach the log or the lock screen.

@@ -27,7 +27,7 @@ The installer writes `glow.cmd` (and `glow.sh` for WSL) and registers it in Clau
 
 It keeps **one marker file per session**, and the overlay glows while any marker has waited long enough. With a single shared flag, one session finishing a tool call would clear a glow raised by another.
 
-Sessions are keyed on `CLAUDE_CODE_SESSION_ID`, which Claude Code exports to every hook process. That lets `glow.cmd` work with `cmd` builtins alone (no stdin parsing, no PowerShell), at about 20 ms per event. If the variable ever goes away, the key falls back to `CLAUDE_PROJECT_DIR`, then to a single shared slot. That is coarser, but the glow never goes dark.
+Sessions are keyed on `CLAUDE_CODE_SESSION_ID`, which Claude Code exports to every hook process. That lets `glow.cmd` work with `cmd` builtins alone (no stdin parsing, no PowerShell). An event costs about 40 ms, nearly all of it starting `cmd.exe`; hooks run it with `/d` so a `cmd` AutoRun (clink, conda) is skipped. If the variable ever goes away, the key falls back to `CLAUDE_PROJECT_DIR`, then to a single shared slot. That is coarser, but the glow never goes dark.
 
 Each run touches `heartbeat` with a builtin redirect. `on` leaves an existing block's timestamp alone: `PermissionRequest` and the `permission_prompt` notification arrive seconds apart for the same dialog, and resetting the timestamp would restart the grace period.
 
@@ -66,7 +66,7 @@ Which window has focus plays no part in the rule. One editor process can host se
 
 `Glow.exe` puts four borderless, topmost, click-through strips around each monitor, one per edge, instead of one full-screen surface. Only the band at each edge is ever visible, so a full-screen layered window would spend about 13 MB of ARGB per 2256×1504 panel on transparent pixels; the strips cost about 1 MB. Each strip is drawn once into a premultiplied ARGB bitmap and pushed with `UpdateLayeredWindow`. Fading re-blends the cached bitmap at a new constant alpha, so nothing repaints unless the colour or size changes. Band thickness scales with each monitor's DPI.
 
-The overlay is plain Win32 with no WinForms or WPF; a blank WPF window alone costs about 90 MB. One timer polls the session directory, `settings.ini` and the monitor layout (`pollMs`). The pulse runs a second timer at about 30 fps, only while a blocked glow is lit and pulsing. The strips re-assert `HWND_TOPMOST` when the glow comes on, and every couple of seconds while it is lit. Otherwise the taskbar, which is also topmost, can sit over the bottom band.
+The overlay is plain Win32 with no WinForms or WPF; a blank WPF window alone costs about 90 MB. One timer polls the session directory, `settings.ini` and the monitor layout: every `pollMs` (150 ms) while anything is waiting, otherwise every 2 s. A change notification on the state directory switches it back to the fast poll as soon as a hook writes there. Marker contents are cached by timestamp and size, so a waiting session costs no file read per tick. The pulse runs a second timer at about 30 fps, only while a blocked glow is lit and pulsing. The strips re-assert `HWND_TOPMOST` when the glow comes on, and every couple of seconds while it is lit. Otherwise the taskbar, which is also topmost, can sit over the bottom band.
 
 **Toasts** use the WinRT `ToastNotificationManager`. It is compiled against the metadata in `%WINDIR%\System32\WinMetadata` and loaded only when a toast is first shown. A clicked toast hands Windows a `claude-glow:jump?session=<id>` link, which runs `Glow.exe --uri`. That works even if the overlay has restarted in the meantime. Toast text names the project folder, never the session title, because toasts can appear on the lock screen.
 
@@ -108,12 +108,12 @@ Measured idle on a two-monitor, mixed-DPI setup:
 
 | | Glow.exe |
 | --- | --- |
-| Private memory | about 15 MB |
-| Working set | about 30 MB |
-| Idle CPU | about 0.3% |
-| Threads | 7 |
+| Private memory | about 17 MB |
+| Idle CPU | under 0.05% (about 20 ms of CPU time per minute) |
+| Launch to first glow | about 150 ms |
+| Threads | 6 |
 
-The settings window loads WinForms in its own process, which exits when the window closes; the tests check that the overlay never loads `System.Windows.Forms.dll`. Showing a toast maps about 10 MB of mostly shared Windows DLLs; the overlay keeps about 2–3 MB of that.
+The settings window loads WinForms in its own process, which exits when the window closes; the tests check that the overlay never loads `System.Windows.Forms.dll`. The toast runtime loads only once a toast is shown, and the tests check that it adds under 8 MB of private memory.
 
 ## Configuration
 
@@ -132,7 +132,7 @@ Everything the settings window sets, plus timings it doesn't expose, lives in `%
 | `graceMs` | `3000` | How long a session must wait before it alerts |
 | `doneTtlMs` | `5000` | How long an answer-ready glow lasts |
 | `fadeMs` | `180` | Fade in and out |
-| `pollMs` | `150` | How often the state directory is checked |
+| `pollMs` | `150` | How often the state directory is checked while anything is waiting (2 s otherwise) |
 | `pulseMs` | `4000` | Length of one pulse cycle |
 
 Booleans take `true`/`false`, `on`/`off`, `yes`/`no` or `1`/`0`. Every key also works as a command-line flag (`-Key value`), which overrides the file for that run. Command-line flags:
@@ -142,7 +142,7 @@ Booleans take `true`/`false`, `on`/`off`, `yes`/`no` or `1`/`0`. Every key also 
 | `--settings` | Open the settings window |
 | `--ensure` | Start the overlay unless it is running or stopped on purpose, then exit. Used by the hooks. |
 | `--jump <session-id>` | Bring that session's window forward. Exits 0 on success, 1 if it can't. |
-| `--uri <claude-glow:...>` | What a clicked toast runs |
+| `--uri <claude-glow:...>` | What a clicked toast runs. Every argument after the link is ignored. |
 | `-StateDir <dir>` | Use another state directory with its own instance (used by the tests) |
 
 Flags are case-insensitive and take `-`, `--` or `/`.
