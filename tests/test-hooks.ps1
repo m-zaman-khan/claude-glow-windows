@@ -502,17 +502,25 @@ function Invoke-Heal {
     # Gone long before the overlay's 3 s grace, so nothing ever lights the screen.
     Get-ChildItem -LiteralPath (Join-Path $heal 'sessions') -File -ErrorAction SilentlyContinue |
         Remove-Item -Force -ErrorAction SilentlyContinue
+    # Once any --ensure it started has exited, an overlay is either up or never will be.
+    $want = [System.IO.Path]::GetFullPath($healExe)
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($sw.Elapsed.TotalSeconds -lt 5 -and @(Get-CimInstance Win32_Process -Filter "Name = 'Glow.exe'" -ErrorAction SilentlyContinue | Where-Object {
+               $_.ExecutablePath -and $_.CommandLine -like '*--ensure*' -and
+               [string]::Equals([System.IO.Path]::GetFullPath($_.ExecutablePath), $want, [StringComparison]::OrdinalIgnoreCase) }).Count) {
+        Start-Sleep -Milliseconds 50
+    }
 }
 
 try {
     $stoppedFile = Join-Path $heal 'stopped'
     Set-Content -LiteralPath $stoppedFile -Value ''
     Invoke-Heal 'on'; Invoke-Heal 'done'
-    Assert 'with stopped present, on and done start nothing' ((Wait-Overlay $healExe).Count -eq 0)
+    Assert 'with stopped present, on and done start nothing' ((Get-Overlay $healExe).Count -eq 0)
     Remove-Item -LiteralPath $stoppedFile -Force
 
     Invoke-Heal 'off'; Invoke-Heal 'end'
-    Assert 'off and end never start one' ((Wait-Overlay $healExe).Count -eq 0)
+    Assert 'off and end never start one' ((Get-Overlay $healExe).Count -eq 0)
 
     Invoke-Heal 'on'
     $up = @(Wait-Overlay $healExe)
