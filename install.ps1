@@ -1,228 +1,278 @@
 <#
 .SYNOPSIS
-  Build claude-glow, wire it into Claude Code, add it to the Start menu and start it.
+  Install Claude Code Glow: build Glow.exe, wire the Claude Code hooks, add the
+  Start menu and Startup entries, and start the overlay.
 
 .DESCRIPTION
-  1. Compiles Glow.exe - the overlay and its settings window - from the sources
-     beside this script, and registers it with Windows for toasts (per user)
-  2. Merges the hook entries into %USERPROFILE%\.claude\settings.json
-     (a timestamped backup is written alongside first)
-  3. Adds Start menu -> "Claude Code Glow", which opens the settings window
-  4. Adds a Startup shortcut, enabled, so the overlay comes back after a reboot
-  5. Starts the overlay now
-
-  Safe to re-run; steps already applied are skipped, and your settings.ini is
-  kept. Re-running also re-enables "start with Windows" if Task Manager had
-  disabled it. Claude Code watches its settings files and reloads hooks
-  without a restart, so running sessions pick the wiring up on their own.
+  Safe to re-run. settings.ini is kept, every settings.json is backed up before
+  it changes, and "start with Windows" is re-enabled if Task Manager disabled it.
+  Claude Code reloads hooks on its own, so open sessions pick them up.
 #>
 #Requires -Version 5.1
 [CmdletBinding()]
 param(
-    # Wire the hooks but do not add a Startup shortcut.
+    # Wire the hooks but don't start with Windows.
     [switch] $NoAutoStart,
 
-    # Also wire Claude Code running inside WSL. The overlay itself stays on the
-    # Windows side; only the hooks are installed in the distro.
+    # Also wire Claude Code inside WSL. The overlay itself stays on Windows.
     [switch] $Wsl,
 
-    # Which distro to wire. Defaults to your WSL default distro.
+    # WSL distro to wire. Defaults to the default distro.
     [string] $WslDistro,
 
-    # Only used when this script is piped straight from the web, where there is
-    # no clone to read the sources from.
-    [string] $Repo   = 'OWNER/claude-glow-windows',
-    [string] $Branch = 'main'
+    # Where to download the sources from when this script is piped from the web.
+    [string] $Repo   = 'm-zaman-khan/claude-glow-windows',
+    [string] $Branch = 'main',
+
+    [Parameter(DontShow)] [long] $StartedAt
 )
 
-$ErrorActionPreference = 'Stop'
+# Piped through `irm | iex`, this runs in the caller's own scope; the block keeps
+# its preferences and helpers from leaking into their session.
+$here  = if ($PSCommandPath) { Split-Path -Parent $PSCommandPath } else { '' }
+$bound = $PSBoundParameters
+& {
+    $ErrorActionPreference = 'Stop'
+    $ProgressPreference    = 'SilentlyContinue'   # Windows PowerShell's progress bar slows downloads badly
 
-# --- Bootstrap --------------------------------------------------------------
-# Run from a clone, $PSCommandPath points at this file and the sources sit
-# beside it. Piped in with `irm ... | iex` there is no file and no sources, so
-# fetch the repo first and hand over to the copy on disk.
-$root = if ($PSCommandPath) { Split-Path -Parent $PSCommandPath } else { $null }
-if (-not $root -or -not (Test-Path -LiteralPath (Join-Path $root 'src\Glow.cs'))) {
-    if ($Repo -like 'OWNER/*') {
-        throw 'No repository is configured in this copy. Clone the repo and run install.ps1 from it, or pass -Repo <owner>/<name>.'
+    # ------------------------------------------------------------------ output
+    $started = if ($StartedAt) { New-Object DateTime $StartedAt } else { [DateTime]::UtcNow }
+    $tty  = -not [Console]::IsOutputRedirected
+    $rich = $tty -and ($env:WT_SESSION -or $env:TERM_PROGRAM -eq 'vscode')
+    $mark = if ($rich) { @{ run = [char]0x25CB; ok = [char]0x2713; skip = [char]0x2013; fail = [char]0x2717 } }
+            else       { @{ run = '.'; ok = '+'; skip = '-'; fail = 'x' } }
+    $tint = @{ run = 'DarkGray'; ok = 'Green'; skip = 'DarkGray'; fail = 'Red' }
+    $ui   = @{ Name = ''; Clock = $null }
+
+    function Write-Live([string] $Text) {
+        if (-not $tty) { return }
+        $w = [Math]::Max(20, [Console]::BufferWidth - 1)
+        if ($Text.Length -gt $w) { $Text = $Text.Substring(0, $w) }
+        Write-Host ("`r" + $Text.PadRight($w) + "`r") -NoNewline -ForegroundColor DarkGray
     }
-    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-    $app = Join-Path $env:LOCALAPPDATA 'claude-glow\app'
-    $zip = Join-Path $env:TEMP ('claude-glow-{0}.zip' -f [Guid]::NewGuid().ToString('N'))
-    $ext = Join-Path $env:TEMP ('claude-glow-{0}'     -f [Guid]::NewGuid().ToString('N'))
 
-    Write-Host "Downloading $Repo ($Branch)..."
-    Invoke-WebRequest -Uri "https://github.com/$Repo/archive/refs/heads/$Branch.zip" -OutFile $zip -UseBasicParsing
-    Expand-Archive -LiteralPath $zip -DestinationPath $ext -Force
-    $src = Get-ChildItem -LiteralPath $ext -Directory | Select-Object -First 1
-    if (-not $src) { throw "The archive downloaded from $Repo looked empty." }
-
-    # Replace the app folder wholesale, so upgrading cannot leave stale files
-    # behind - an earlier version of this project shipped hooks pointing at a
-    # launcher that no longer existed, and they failed silently.
-    Remove-Item -LiteralPath $app -Recurse -Force -ErrorAction SilentlyContinue
-    New-Item -ItemType Directory -Path $app -Force | Out-Null
-    Copy-Item -Path (Join-Path $src.FullName '*') -Destination $app -Recurse -Force
-    Remove-Item -LiteralPath $zip, $ext -Recurse -Force -ErrorAction SilentlyContinue
-    Write-Host "Sources in $app"
-
-    $forward = @{}
-    foreach ($k in 'NoAutoStart', 'Wsl', 'WslDistro') {
-        if ($PSBoundParameters.ContainsKey($k)) { $forward[$k] = $PSBoundParameters[$k] }
+    function Start-Step([string] $Name, [string] $Detail) {
+        $ui.Name  = $Name
+        $ui.Clock = [Diagnostics.Stopwatch]::StartNew()
+        Write-Live ('  {0} {1,-12}{2}' -f $mark.run, $Name, $Detail)
     }
-    & (Join-Path $app 'install.ps1') @forward
-    return
-}
 
-. (Join-Path $root 'scripts\hooks-lib.ps1')
+    function Update-Step([string] $Detail) { Write-Live ('  {0} {1,-12}{2}' -f $mark.run, $ui.Name, $Detail) }
 
-$glowSource   = Join-Path $root 'src\Glow.cs'
-$stateDir     = Join-Path $env:LOCALAPPDATA 'claude-glow'
-$glowExe      = Join-Path $stateDir 'Glow.exe'
-$flagPath     = Join-Path $stateDir 'glow'
-$stoppedPath  = Join-Path $stateDir 'stopped'
-$settingsPaths = @(Get-GlowSettingsPath)
-$shortcutPath = Join-Path ([Environment]::GetFolderPath('Startup')) 'Claude Code Glow.lnk'
-$startMenuPath = Join-Path ([Environment]::GetFolderPath('Programs')) 'Claude Code Glow.lnk'
-$description  = 'Screen-edge glow when Claude Code needs you'
-
-if (-not (Test-Path -LiteralPath $glowSource)) {
-    throw "src\Glow.cs not found beside install.ps1 (looked in $root)."
-}
-
-New-Item -ItemType Directory -Path $stateDir -Force | Out-Null
-
-# Anything below can fail - a compile error, a malformed settings.json, a
-# locked exe. Failing with "stopped" left behind and the overlay killed would
-# leave no glow and no self-heal until the next login, so put things back.
-try {
-    # "stopped" first, so a hook firing mid-install cannot revive the overlay. Then
-    # close every Glow.exe running from here - the overlay and any open settings
-    # window - because each holds a lock on the exe we are about to replace.
-    [System.IO.File]::WriteAllText($stoppedPath, '')
-    Stop-GlowProcesses -StateDir $stateDir | Out-Null
-
-    # --- 0a. Overlay ------------------------------------------------------------
-    # Native Win32 build: ~30MB against ~130MB for the PowerShell overlay, because
-    # it drops the PowerShell host and draws four thin edge strips per monitor
-    # instead of a full-screen surface. Compiled here by the csc.exe that ships with
-    # Windows, so nothing is downloaded and nothing needs signing.
-    $exeBefore = if (Test-Path -LiteralPath $glowExe) { (Get-Item -LiteralPath $glowExe).LastWriteTimeUtc } else { $null }
-    $runTarget = Build-GlowExe -SourcePath $glowSource -OutputPath $glowExe
-    if (-not $runTarget) {
-        throw @"
-Could not compile Glow.cs.
-
-This needs csc.exe from the .NET Framework, normally at
-  %WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe
-It ships in-box with Windows 10 and 11, and PowerShell's Add-Type uses it too,
-so a missing one usually means .NET Framework 4.x is disabled or damaged.
-
-Re-run with -Verbose to see the compiler output.
-"@
+    function Complete-Step([string] $Detail, [string] $State = 'ok') {
+        Write-Live ''
+        $secs = $ui.Clock.Elapsed.TotalSeconds
+        if ($State -eq 'ok' -and $secs -ge 0.3) { $Detail += ('  {0:N1}s' -f $secs) }
+        Write-Host ('  {0} ' -f $mark[$State]) -NoNewline -ForegroundColor $tint[$State]
+        Write-Host ('{0,-12}' -f $ui.Name) -NoNewline
+        Write-Host $Detail -ForegroundColor DarkGray
+        $ui.Name = ''
     }
-    # Build-GlowExe keeps the old exe when it cannot swap the new one in. The old
-    # exe does not understand the launcher written below, so stop here instead.
-    if ($exeBefore -and (Get-Item -LiteralPath $glowExe).LastWriteTimeUtc -eq $exeBefore) {
-        throw "Could not replace $glowExe - something still has it open (an elevated copy of the overlay?). Close it and run install.ps1 again."
+
+    function Write-Failure($Err) {
+        if ($ui.Name) { Complete-Step 'failed' 'fail' }
+        $ex = $Err.Exception
+        if ($ex -is [Management.Automation.MethodInvocationException] -and $ex.InnerException) { $ex = $ex.InnerException }
+        Write-Host ''
+        foreach ($line in ($ex.Message -split "`r?`n")) { Write-Host "  $line" -ForegroundColor Red }
+        Write-Host ''
     }
-    Write-Host "Overlay:  Glow.exe (~30 MB) - compiled to $runTarget"
 
-    # --- 0b. Toasts ------------------------------------------------------------
-    # Windows shows toasts only for an app id it knows, and hands a clicked one's
-    # claude-glow: link to Glow.exe --uri. Both are per-user keys under HKCU.
-    $toastIcon = Join-Path $stateDir 'glow.png'
-    Write-GlowPng -Path $toastIcon
-    Register-GlowToastApp -IconPath $toastIcon
-    Register-GlowProtocol -ExePath $runTarget
-    Write-Host 'Toasts:   registered with Windows (off until you turn them on in Settings)'
+    function Format-Path([string] $Path) {
+        $home_ = [Environment]::GetFolderPath('UserProfile')
+        if ($Path.StartsWith($home_, [StringComparison]::OrdinalIgnoreCase)) { return '~' + $Path.Substring($home_.Length) }
+        $Path
+    }
 
-    # --- 0. Launcher scripts ---------------------------------------------------
-    # The hooks call these rather than writing the flag inline, so each session gets
-    # its own file and no session can clear another's glow.
-    $launcher = Write-GlowLauncher -StateDir $stateDir
-    $winLauncher = $launcher.Cmd
-    Write-Host 'Launcher: glow.cmd (per session, ~20ms)'
+    if (-not $StartedAt) {
+        $esc = [char]27
+        Write-Host ''
+        if ($rich) { Write-Host "  $esc[38;2;224;120;47m$([char]0x25CF)$esc[0m " -NoNewline }
+        else       { Write-Host '  * ' -NoNewline -ForegroundColor DarkYellow }
+        Write-Host 'Claude Code Glow' -NoNewline
+        Write-Host '  screen-edge glow when Claude Code needs you' -ForegroundColor DarkGray
+        Write-Host ''
+    }
 
-    # --- 1. Hooks --------------------------------------------------------------
-    # Every settings file Claude Code might read on this machine: the default one,
-    # which the VS Code / Cursor extension uses, and CLAUDE_CONFIG_DIR's when a
-    # terminal is launched pointing somewhere else. Wiring only one leaves the
-    # other's sessions with no glow.
-    foreach ($settingsPath in $settingsPaths) {
-        if (Test-Path -LiteralPath $settingsPath) {
-            $backup = "$settingsPath.claude-glow-backup-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
-            Copy-Item -LiteralPath $settingsPath -Destination $backup
+    # --------------------------------------------------------------- bootstrap
+    # No sources beside this script means it was piped from the web: download the
+    # repo, then hand over to the copy on disk in a child process, so the user's
+    # execution policy and session are left alone.
+    if (-not $here -or -not (Test-Path -LiteralPath (Join-Path $here 'src\Glow.cs'))) {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        $app = Join-Path $env:LOCALAPPDATA 'claude-glow\app'
+        $tmp = Join-Path $env:TEMP ('claude-glow-' + [Guid]::NewGuid().ToString('N'))
+        $zip = "$tmp.zip"
+        try {
+            Start-Step 'Download' "$Repo@$Branch"
+            $req = [Net.HttpWebRequest]::Create("https://github.com/$Repo/archive/refs/heads/$Branch.zip")
+            $req.UserAgent = 'claude-glow-installer'
+            try { $res = $req.GetResponse() }
+            catch [Net.WebException] {
+                if ($_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 404) { throw "Not found on GitHub: $Repo, branch $Branch." }
+                throw "Could not reach GitHub: $($_.Exception.Message)"
+            }
+            try {
+                $in  = $res.GetResponseStream()
+                $out = [IO.File]::Create($zip)
+                try {
+                    $buf = New-Object byte[] 65536
+                    $got = 0
+                    while (($n = $in.Read($buf, 0, $buf.Length)) -gt 0) {
+                        $out.Write($buf, 0, $n)
+                        $got += $n
+                        if ($res.ContentLength -gt 0) { Update-Step ('{0}@{1}  {2:N0} / {3:N0} KB' -f $Repo, $Branch, ($got / 1KB), ($res.ContentLength / 1KB)) }
+                        else                          { Update-Step ('{0}@{1}  {2:N0} KB' -f $Repo, $Branch, ($got / 1KB)) }
+                    }
+                } finally { $out.Dispose() }
+            } finally { $res.Dispose() }
+
+            Update-Step 'unpacking'
+            Expand-Archive -LiteralPath $zip -DestinationPath $tmp -Force
+            $src = Get-ChildItem -LiteralPath $tmp -Directory | Select-Object -First 1
+            if (-not $src -or -not (Test-Path -LiteralPath (Join-Path $src.FullName 'install.ps1'))) {
+                throw "The archive downloaded from $Repo has no install.ps1."
+            }
+            # Replace the app folder wholesale so an upgrade can't leave stale files behind.
+            Remove-Item -LiteralPath $app -Recurse -Force -ErrorAction SilentlyContinue
+            New-Item -ItemType Directory -Path $app -Force | Out-Null
+            Copy-Item -Path (Join-Path $src.FullName '*') -Destination $app -Recurse -Force
+            Complete-Step ('{0}@{1}  {2:N0} KB' -f $Repo, $Branch, ($got / 1KB))
+        } catch {
+            Write-Failure $_
+            return
+        } finally {
+            Remove-Item -LiteralPath $zip, $tmp -Recurse -Force -ErrorAction SilentlyContinue
         }
-        $settings = Read-GlowSettings -Path $settingsPath
-        $settings = Merge-GlowHook -Settings $settings -LauncherPath $winLauncher
-        Write-GlowSettings -Settings $settings -Path $settingsPath
-        Write-Host "Wired hooks into $settingsPath"
+
+        $argv = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $app 'install.ps1'), '-StartedAt', $started.Ticks)
+        if ($bound.NoAutoStart) { $argv += '-NoAutoStart' }
+        if ($bound.Wsl)         { $argv += '-Wsl' }
+        if ($bound.WslDistro)   { $argv += @('-WslDistro', $WslDistro) }
+        & (Get-Process -Id $PID).Path @argv
+        return
     }
 
-    # --- 1b. WSL ---------------------------------------------------------------
-    if ($Wsl) {
-        $distro = if ($WslDistro) { $WslDistro } else { Get-WslDefaultDistro }
-        if (-not $distro) {
-            Write-Warning 'No WSL distro found; skipping WSL wiring.'
-        } else {
-            $target = Get-WslGlowTarget -Distro $distro -WindowsScriptPath $launcher.Sh
-            if (-not $target) {
-                Write-Warning "Could not reach WSL distro '$distro'; skipping WSL wiring."
+    # ----------------------------------------------------------------- install
+    . (Join-Path $here 'scripts\hooks-lib.ps1')
+
+    $stateDir      = Join-Path $env:LOCALAPPDATA 'claude-glow'
+    $glowExe       = Join-Path $stateDir 'Glow.exe'
+    $flagPath      = Join-Path $stateDir 'glow'
+    $stoppedPath   = Join-Path $stateDir 'stopped'
+    $startupLink   = Join-Path ([Environment]::GetFolderPath('Startup'))  'Claude Code Glow.lnk'
+    $startMenuLink = Join-Path ([Environment]::GetFolderPath('Programs')) 'Claude Code Glow.lnk'
+    $description   = 'Screen-edge glow when Claude Code needs you'
+
+    New-Item -ItemType Directory -Path $stateDir -Force | Out-Null
+
+    try {
+        # "stopped" first so a hook firing mid-install can't revive the overlay, then
+        # close every running Glow.exe: each holds a lock on the exe being replaced.
+        Start-Step 'Compile' 'Glow.exe'
+        [IO.File]::WriteAllText($stoppedPath, '')
+        Stop-GlowProcesses -StateDir $stateDir | Out-Null
+        $before = if (Test-Path -LiteralPath $glowExe) { (Get-Item -LiteralPath $glowExe).LastWriteTimeUtc } else { $null }
+        $exe = Build-GlowExe -SourcePath (Join-Path $here 'src\Glow.cs') -OutputPath $glowExe
+        if (-not $exe) {
+            throw @"
+Could not compile Glow.exe.
+
+This needs csc.exe from the .NET Framework 4.x, normally at
+  %WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe
+It ships with Windows 10 and 11; a missing one usually means .NET Framework 4.x
+is disabled or damaged. Re-run with -Verbose to see the compiler output.
+"@
+        }
+        # Build-GlowExe keeps the old exe when it can't swap the new one in, and the
+        # old exe doesn't understand the launcher written below.
+        if ($before -and (Get-Item -LiteralPath $glowExe).LastWriteTimeUtc -eq $before) {
+            throw "Could not replace $glowExe - something still has it open (an elevated copy of the overlay?). Close it and run the installer again."
+        }
+        Complete-Step ('Glow.exe  {0:N0} KB' -f ((Get-Item -LiteralPath $exe).Length / 1KB))
+
+        Start-Step 'Toasts' 'registering'
+        $toastIcon = Join-Path $stateDir 'glow.png'
+        Write-GlowPng -Path $toastIcon
+        Register-GlowToastApp -IconPath $toastIcon
+        Register-GlowProtocol -ExePath $exe
+        Complete-Step 'registered, off until turned on in Settings'
+
+        Start-Step 'Launchers' 'writing'
+        $launcher = Write-GlowLauncher -StateDir $stateDir
+        Complete-Step 'glow.cmd, glow.sh'
+
+        $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+        foreach ($settingsPath in @(Get-GlowSettingsPath)) {
+            Start-Step 'Hooks' (Format-Path $settingsPath)
+            $note = ''
+            if (Test-Path -LiteralPath $settingsPath) {
+                Copy-Item -LiteralPath $settingsPath -Destination "$settingsPath.claude-glow-backup-$stamp"
+                $note = '  (backup saved)'
+            }
+            $settings = Merge-GlowHook -Settings (Read-GlowSettings -Path $settingsPath) -LauncherPath $launcher.Cmd
+            Write-GlowSettings -Settings $settings -Path $settingsPath
+            Complete-Step ((Format-Path $settingsPath) + $note)
+        }
+
+        if ($Wsl) {
+            Start-Step 'WSL' 'looking for a distro'
+            $distro = if ($WslDistro) { $WslDistro } else { Get-WslDefaultDistro }
+            $target = if ($distro) { Get-WslGlowTarget -Distro $distro -WindowsScriptPath $launcher.Sh } else { $null }
+            if (-not $distro) {
+                Complete-Step 'skipped: no WSL distro found' 'skip'
+            } elseif (-not $target) {
+                Complete-Step "skipped: could not reach '$distro'" 'skip'
             } else {
                 if (Test-Path -LiteralPath $target.SettingsPath) {
-                    $wslBackup = "$($target.SettingsPath).claude-glow-backup-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
-                    Copy-Item -LiteralPath $target.SettingsPath -Destination $wslBackup
-                    Write-Host "Backed up WSL settings to $wslBackup"
+                    Copy-Item -LiteralPath $target.SettingsPath -Destination "$($target.SettingsPath).claude-glow-backup-$stamp"
                 }
-                $wslSettings = Read-GlowSettings -Path $target.SettingsPath
-                $wslSettings = Merge-GlowHook -Settings $wslSettings -LauncherPath $target.ScriptPath `
-                    -ShExe $target.ShExe
+                $wslSettings = Merge-GlowHook -Settings (Read-GlowSettings -Path $target.SettingsPath) `
+                                              -LauncherPath $target.ScriptPath -ShExe $target.ShExe
                 Write-GlowSettings -Settings $wslSettings -Path $target.SettingsPath
-                Write-Host "Wired WSL hooks for '$($target.Distro)' -> $($target.ScriptPath)"
+                Complete-Step "$($target.Distro)  (backup saved)"
             }
         }
+
+        Start-Step 'Start menu' 'Claude Code Glow'
+        New-GlowShortcut -Path $startMenuLink -Target $exe -Arguments '--settings' -Description $description -Icon $exe
+        Complete-Step 'Claude Code Glow, opens Settings'
+
+        Start-Step 'Autostart' 'Startup folder'
+        if ($NoAutoStart) {
+            Complete-Step 'skipped (-NoAutoStart)' 'skip'
+        } else {
+            New-GlowShortcut -Path $startupLink -Target $exe -Description $description
+            Set-GlowStartupApproved -Enabled $true   # undo a Task Manager "Disable"
+            Complete-Step 'starts with Windows'
+        }
+
+        # Start dark: session markers left from an earlier run belong to sessions
+        # that are long gone. settings.ini is kept.
+        Start-Step 'Overlay' 'starting'
+        Remove-Item -LiteralPath $flagPath -Force -ErrorAction SilentlyContinue
+        Get-ChildItem -LiteralPath (Join-Path $stateDir 'sessions') -File -ErrorAction SilentlyContinue |
+            Remove-Item -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $stoppedPath -Force -ErrorAction SilentlyContinue
+        $proc = Start-Process -FilePath $exe -WindowStyle Hidden -PassThru
+        Complete-Step "running  (pid $($proc.Id))"
+    } catch {
+        # Never leave the user with no overlay and self-heal blocked.
+        Remove-Item -LiteralPath $stoppedPath -Force -ErrorAction SilentlyContinue
+        if (Test-Path -LiteralPath $glowExe) { Start-Process -FilePath $glowExe -WindowStyle Hidden }
+        Write-Failure $_
+        Write-Host '  Install failed; the previous overlay was restarted.' -ForegroundColor DarkGray
+        Write-Host ''
+        exit 1
     }
 
-    # --- 2. Start menu ---------------------------------------------------------
-    # The front door: Start -> "Claude Code Glow" opens the settings window. The
-    # exe carries the icon, drawn at build time.
-    New-GlowShortcut -Path $startMenuPath -Target $runTarget -Arguments '--settings' `
-                     -Description $description -Icon $runTarget
-    Write-Host "Added Start menu entry 'Claude Code Glow' at $startMenuPath"
-
-    # --- 3. Autostart ----------------------------------------------------------
-    if ($NoAutoStart) {
-        Write-Host 'Skipped Startup shortcut (-NoAutoStart).'
-    } else {
-        New-GlowShortcut -Path $shortcutPath -Target $runTarget -Description $description
-        # Disabling the entry in Task Manager keeps the shortcut but stops it from
-        # ever running. Installing again means "start with Windows", so say so.
-        Set-GlowStartupApproved -Enabled $true
-        Write-Host "Added Startup shortcut at $shortcutPath"
-    }
-
-    # --- 4. Start it -----------------------------------------------------------
-    # settings.ini is left alone, so re-installing keeps your colours and choices.
-    # Start dark. Session files from a previous run belong to sessions that are long
-    # gone, and a glow nobody can explain is worse than no glow.
-    Remove-Item -LiteralPath $flagPath -Force -ErrorAction SilentlyContinue
-    Get-ChildItem -LiteralPath (Join-Path $stateDir 'sessions') -File -ErrorAction SilentlyContinue |
-        Remove-Item -Force -ErrorAction SilentlyContinue
-    # A normal start clears "stopped", so the hooks may revive the overlay again.
-    # It holds a named mutex, so a copy a hook started meanwhile wins and ours exits.
-    Remove-Item -LiteralPath $stoppedPath -Force -ErrorAction SilentlyContinue
-    Start-Process -FilePath $runTarget -WindowStyle Hidden
-} catch {
-    Remove-Item -LiteralPath $stoppedPath -Force -ErrorAction SilentlyContinue
-    if (Test-Path -LiteralPath $glowExe) { Start-Process -FilePath $glowExe -WindowStyle Hidden }
-    Write-Warning "Install failed; the previous overlay was restarted."
-    throw
+    $total = ([DateTime]::UtcNow - $started).TotalSeconds
+    Write-Host ''
+    Write-Host ('  Installed in {0:N1}s. ' -f $total) -NoNewline -ForegroundColor Green
+    Write-Host 'Open Claude Code sessions pick the hooks up on their own.'
+    Write-Host ''
+    Write-Host '    Settings   ' -NoNewline -ForegroundColor DarkGray; Write-Host 'Start menu > Claude Code Glow'
+    Write-Host '    Try it     ' -NoNewline -ForegroundColor DarkGray; Write-Host "New-Item -ItemType File -Force '$flagPath'"
+    Write-Host '    Uninstall  ' -NoNewline -ForegroundColor DarkGray; Write-Host ("powershell -ExecutionPolicy Bypass -File '{0}'" -f (Join-Path $here 'uninstall.ps1'))
+    Write-Host ''
 }
-
-Write-Host ''
-Write-Host 'claude-glow is running. Claude Code reloads hooks on its own -'
-Write-Host 'no restart needed, in the terminal or in the VS Code / Cursor extension.'
-Write-Host 'Settings: Start menu -> Claude Code Glow.'
-Write-Host "Test it now with:  New-Item -ItemType File -Force '$flagPath'"
-Write-Host ('Remove it any time:  & "{0}"' -f (Join-Path $root 'uninstall.ps1'))
