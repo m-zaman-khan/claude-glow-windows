@@ -3,8 +3,9 @@
   test-settings.ps1 - the settings window (Glow.exe --settings): it opens, stays
   single-instance, never takes the overlay's mutex, idles at ~0% CPU, saves a
   change through settings.ini, follows its type scale, exposes the six
-  Alerts chips and the "all channels off" warning, and ends its process when
-  closed. Saves a PrintWindow screenshot to $env:TEMP\glow-settings.png.
+  Alerts chips and the "all channels off" warning, drives the colour picker
+  (palette, Esc, hex validation, the too-dark warning), and ends its process
+  when closed. Saves a PrintWindow screenshot to $env:TEMP\glow-settings.png.
 
       powershell -ExecutionPolicy Bypass -File test-settings.ps1
 
@@ -24,6 +25,7 @@ Add-Type -Namespace V -Name S -MemberDefinition @'
     [DllImport("user32.dll")] public static extern bool EnumChildWindows(System.IntPtr h, EnumProc cb, System.IntPtr p);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(System.IntPtr h);
     [DllImport("user32.dll")] public static extern uint GetDpiForWindow(System.IntPtr h);
+    [DllImport("user32.dll")] public static extern bool PostMessage(System.IntPtr h, uint m, System.IntPtr w, System.IntPtr l);
     public struct RECT { public int L, T, R, B; }
 '@
 # Real pixels, not DPI-virtualised ones, for the screenshot.
@@ -179,6 +181,17 @@ try {
         return ($rc.B - $rc.T) * 96.0 / [V.S]::GetDpiForWindow($c.H)
     }
     function Get-Ini { Get-Content -LiteralPath (Join-Path $sd 'settings.ini') -Raw }
+    # Every shown child whose accessible name matches.
+    function Find-Shown([IntPtr] $parent, [string] $name) {
+        $kids = New-Object System.Collections.ArrayList
+        [V.S]::EnumChildWindows($parent, { param($h, $l) [void]$kids.Add($h); $true }, [IntPtr]::Zero) | Out-Null
+        $iid = [Guid]'618736e0-3c3d-11cf-810c-00aa00389b71'
+        foreach ($h in $kids) {
+            $o = $null
+            if (-not [V.S]::IsWindowVisible($h) -or [V.S]::AccessibleObjectFromWindow($h, -4, [ref]$iid, [ref]$o) -ne 0) { continue }
+            if ((Acc $o 'accName') -like $name) { @{ H = $h; O = $o } }
+        }
+    }
 
     $pulse = Get-Accessible $hwnd 'Slow pulse while blocked'
     Assert 'the pulse toggle is exposed by name, as a check button' ($null -ne $pulse -and (Acc $pulse 'accRole') -eq 44)
@@ -242,6 +255,98 @@ try {
         Assert 'only for that kind'                             (-not (Test-Shown $hwnd $warnBlocked))
         Toggle 'Glow when an answer is ready'
         Assert 'turning one back on hides it'                   (-not (Test-Shown $hwnd $warnDone))
+        Remove-Item -LiteralPath (Join-Path $sd 'preview') -ErrorAction SilentlyContinue
+    }
+
+    # ---------------------------------------------------------- colour picker
+    # Opened the way a screen reader would; Esc arrives as a key press, which
+    # the window handles whichever of its controls it lands on.
+    Write-Host 'colour picker'
+    function Blocked-Colour { ([regex]::Match((Get-Ini), '(?m)^blockedColor=(#[0-9A-Fa-f]{6})\s*$')).Groups[1].Value }
+    function Press-Esc([IntPtr] $h) { [V.S]::PostMessage($h, 0x100, [IntPtr]0x1B, [IntPtr]0) | Out-Null; [V.S]::PostMessage($h, 0x101, [IntPtr]0x1B, [IntPtr]0) | Out-Null; Start-Sleep -Milliseconds 500 }
+    function Set-Value($o, [string] $v) { [__ComObject].InvokeMember('accValue', 'SetProperty', $null, $o, @(0, $v)) | Out-Null; Start-Sleep -Milliseconds 300 }
+    $orig = Blocked-Colour
+    $row = Get-Accessible $hwnd 'Claude is blocked colour'
+    Assert ("the blocked colour starts at #FF7300 ({0})" -f $orig) ($orig -eq '#FF7300')
+    if ($row) {
+        Acc $row 'accDoDefaultAction' 'InvokeMethod' | Out-Null
+        Start-Sleep -Milliseconds 600
+        $dlg = Get-Accessible $hwnd 'Choose the colour for Claude is blocked'
+        Assert 'opening the row shows its picker, as a dialog' ((Test-Shown $hwnd 'Choose the colour for Claude is blocked') -and (Acc $dlg 'accRole') -eq 18)
+        Assert 'and the row reads expanded'                     (((Acc $row 'accState') -band 0x200) -ne 0)
+        $sw = @(Find-Shown $hwnd '* #??????' | Where-Object { (Acc $_.O 'accRole') -eq 45 })
+        Assert ("12 swatches, radio buttons named by colour and hex ({0})" -f $sw.Count) ($sw.Count -eq 12)
+        $orange = Get-Accessible $hwnd 'Orange #FF7300'
+        Assert 'the current colour reads checked'               ($orange -and ((Acc $orange 'accState') -band 0x10) -ne 0)
+        $cyan = Find-Child $hwnd 'Cyan #22D3EE'
+        if ($cyan) {
+            Acc $cyan.O 'accDoDefaultAction' 'InvokeMethod' | Out-Null
+            Start-Sleep -Milliseconds 300
+            Assert 'picking cyan writes blockedColor=#22D3EE'   ((Blocked-Colour) -eq '#22D3EE')
+            Assert 'and checks it'                              (((Acc $cyan.O 'accState') -band 0x10) -ne 0)
+            Press-Esc $cyan.H
+            Assert 'Esc puts the original back'                 ((Blocked-Colour) -eq $orig)
+            Assert 'and closes the picker'                      (-not (Test-Shown $hwnd 'Cyan #22D3EE'))
+        }
+
+        Acc $row 'accDoDefaultAction' 'InvokeMethod' | Out-Null
+        Start-Sleep -Milliseconds 600
+        $hex = Find-Child $hwnd 'Hex'
+        Assert 'the hex field is editable text holding the colour' ($hex -and (Acc $hex.O 'accRole') -eq 42 -and (Acc $hex.O 'accValue') -eq $orig)
+        $bad = 'Use six hex digits*'
+        if ($hex) {
+            Set-Value $hex.O '#FF73G'
+            Assert 'an invalid hex leaves the colour as it was' ((Blocked-Colour) -eq $orig)
+            Assert 'and shows the error'                        (Test-Shown $hwnd $bad)
+            Set-Value $hex.O '#101830'
+            Assert 'a valid one applies at once'                ((Blocked-Colour) -eq '#101830')
+            Assert 'and clears the error'                       (-not (Test-Shown $hwnd $bad))
+            Assert 'one that dark shows the warning'            (Test-Shown $hwnd 'This is dark enough that the glow may be hard to see*')
+        }
+        $custom = Get-Accessible $hwnd 'Custom colour'
+        if ($custom) {
+            Assert 'Custom colour starts collapsed'             (((Acc $custom 'accState') -band 0x400) -ne 0)
+            Acc $custom 'accDoDefaultAction' 'InvokeMethod' | Out-Null
+            Start-Sleep -Milliseconds 300
+            $sq = Find-Child $hwnd 'Saturation and brightness'; $hu = Find-Child $hwnd 'Hue'
+            Assert 'and opens the square and the hue strip, as sliders' (
+                (Test-Shown $hwnd 'Saturation and brightness') -and (Test-Shown $hwnd 'Hue') -and
+                (Acc $sq.O 'accRole') -eq 51 -and (Acc $hu.O 'accRole') -eq 51 -and (Acc $sq.O 'accValue') -like 'Saturation * brightness *')
+            $before = Blocked-Colour
+            $l = [IntPtr](30 + (30 -shl 16))                                                          # near the white corner
+            [V.S]::PostMessage($sq.H, 0x201, [IntPtr]1, $l) | Out-Null; [V.S]::PostMessage($sq.H, 0x202, [IntPtr]0, $l) | Out-Null
+            Start-Sleep -Milliseconds 300
+            $after = Blocked-Colour
+            Assert ("a press on the square changes the colour live ({0} -> {1})" -f $before, $after) ($after -ne $before -and $after -match '^#[0-9A-F]{6}$' -and [Convert]::ToInt32($after.Substring(1, 2), 16) -ge 0xB0)
+        }
+        if ($hex) { Press-Esc $hex.H }
+        Assert 'Esc again restores the original'                ((Blocked-Colour) -eq $orig)
+
+        # The keyboard: focus lands on the chosen swatch, the arrows move it,
+        # Enter keeps the colour and hands focus back to the row.
+        function Is-Focused($o) { ((Acc $o 'accState') -band 0x4) -ne 0 }
+        function Press-Key([IntPtr] $h, [int] $vk) { [V.S]::PostMessage($h, 0x100, [IntPtr]$vk, [IntPtr]0) | Out-Null; [V.S]::PostMessage($h, 0x101, [IntPtr]$vk, [IntPtr]0) | Out-Null; Start-Sleep -Milliseconds 400 }
+        Acc $row 'accDoDefaultAction' 'InvokeMethod' | Out-Null
+        Start-Sleep -Milliseconds 600
+        $or = Find-Child $hwnd 'Orange #FF7300'; $am = Find-Child $hwnd 'Amber #FFB020'
+        Assert 'opening puts focus on the chosen swatch'         (Is-Focused $or.O)
+        Press-Key $or.H 0x27                                     # Right
+        Assert 'Right moves it to the next one'                  (Is-Focused $am.O)
+        Assert 'without choosing it'                             ((Blocked-Colour) -eq $orig)
+        Press-Key $am.H 0x0D                                     # Enter
+        Assert 'Enter keeps that colour (#FFB020)'               ((Blocked-Colour) -eq '#FFB020')
+        Assert 'closes the picker and gives focus back to the row' (-not (Test-Shown $hwnd 'Amber #FFB020') -and (Is-Focused $row))
+        Acc $row 'accDoDefaultAction' 'InvokeMethod' | Out-Null
+        Start-Sleep -Milliseconds 600
+        $reset = Get-Accessible $hwnd 'Reset to #FF7300'
+        if ($reset) { Acc $reset 'accDoDefaultAction' 'InvokeMethod' | Out-Null; Start-Sleep -Milliseconds 300 }
+        Acc $row 'accDoDefaultAction' 'InvokeMethod' | Out-Null     # the row again closes it, keeping
+        Start-Sleep -Milliseconds 600
+        Assert 'Reset, then the row again, keeps the default'    ((Blocked-Colour) -eq '#FF7300' -and -not (Test-Shown $hwnd 'Hex'))
+        $p.Refresh(); $cpu0 = $p.TotalProcessorTime
+        Start-Sleep -Seconds 3
+        $p.Refresh(); $cpu = ($p.TotalProcessorTime - $cpu0).TotalMilliseconds
+        Assert ("idle again once it's closed ({0:N0} ms over 3 s)" -f $cpu) ($cpu -lt 60)
         Remove-Item -LiteralPath (Join-Path $sd 'preview') -ErrorAction SilentlyContinue
     }
 
