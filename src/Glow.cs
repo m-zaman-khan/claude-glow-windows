@@ -125,6 +125,7 @@ static class Glow
     [DllImport("user32.dll")] static extern uint GetDpiForSystem();
     [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr h);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string cls, string title);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern uint RegisterWindowMessage(string name);
     [DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(int pid);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr LoadLibrary(string name);
     [DllImport("kernel32.dll")] static extern IntPtr GetProcAddress(IntPtr module, IntPtr ordinal);
@@ -288,12 +289,18 @@ static class Glow
     [STAThread]
     static int Main(string[] argv)
     {
+        // Any web page can open a claude-glow: link, which runs Glow.exe --uri "%1",
+        // and not every caller escapes the quotes in %1: whatever follows the link
+        // may be the link's own. So --uri wins, and only what precedes it counts.
+        int u = GlowArgs.IndexOf(argv, "uri");
+        string uri = u >= 0 && u + 1 < argv.Length ? argv[u + 1] : null;
+        if (u >= 0) Array.Resize(ref argv, u);
         _sd = GlowPaths.Resolve(GlowArgs.Value(argv, "statedir"));
         _logPath = GlowPaths.Log(_sd);
+        if (u >= 0) return OpenUri(uri);
         if (GlowArgs.Has(argv, "settings")) return RunSettings(_sd);
         if (GlowArgs.Has(argv, "ensure")) return Ensure(_sd);
         if (GlowArgs.Has(argv, "jump")) return GlowJump.Run(GlowArgs.Value(argv, "jump"));
-        if (GlowArgs.Has(argv, "uri")) return OpenUri(GlowArgs.Value(argv, "uri"));
         // Tests only: toasts go to a throwaway app id, never the real
         // ClaudeCode.Glow entry in the notification centre.
         string toastAppId = GlowArgs.Value(argv, "toastappid");
@@ -404,7 +411,6 @@ static class Glow
     // The new overlay is created through WMI so it is not a descendant of the
     // hook, which Claude Code may clean up along with its children. Only this
     // path loads System.Management.
-    [MethodImpl(MethodImplOptions.NoInlining)]
     static int Ensure(string sd)
     {
         if (GlowState.IsOverlayRunning(sd) || GlowState.IsStopped(sd)) return 0;
@@ -412,16 +418,7 @@ static class Glow
         string args = "--revived";
         if (!GlowPaths.IsDefault(sd)) args += " -StateDir \"" + sd + "\"";
         try {
-            using (ManagementClass mc = new ManagementClass("Win32_Process"))
-            using (ManagementBaseObject inp = mc.GetMethodParameters("Create")) {
-                inp["CommandLine"] = "\"" + exe + "\" " + args;
-                inp["CurrentDirectory"] = Path.GetDirectoryName(exe);
-                using (ManagementBaseObject outp = mc.InvokeMethod("Create", inp, null)) {
-                    uint rc = Convert.ToUInt32(outp["ReturnValue"], CultureInfo.InvariantCulture);
-                    if (rc == 0) return 0;
-                    Log("ERROR   ensure: Win32_Process.Create returned " + rc.ToString(CultureInfo.InvariantCulture));
-                }
-            }
+            if (CreateViaWmi(exe, args)) return 0;
         } catch (Exception ex) {
             Log("ERROR   ensure: " + ex.Message);
         }
@@ -441,6 +438,23 @@ static class Glow
         return 0;
     }
 
+    // Its own method so that JIT-compiling Ensure doesn't load System.Management
+    // when, as nearly always, the overlay is already running.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static bool CreateViaWmi(string exe, string args)
+    {
+        using (ManagementClass mc = new ManagementClass("Win32_Process"))
+        using (ManagementBaseObject inp = mc.GetMethodParameters("Create")) {
+            inp["CommandLine"] = "\"" + exe + "\" " + args;
+            inp["CurrentDirectory"] = Path.GetDirectoryName(exe);
+            using (ManagementBaseObject outp = mc.InvokeMethod("Create", inp, null)) {
+                uint rc = Convert.ToUInt32(outp["ReturnValue"], CultureInfo.InvariantCulture);
+                if (rc != 0) Log("ERROR   ensure: Win32_Process.Create returned " + rc.ToString(CultureInfo.InvariantCulture));
+                return rc == 0;
+            }
+        }
+    }
+
     static GlowConfig LoadConfig()
     {
         // The stamp is taken first: a write that lands mid-read moves it again,
@@ -448,9 +462,6 @@ static class Glow
         _settingsStamp = SettingsStamp();
         GlowConfig c = GlowConfig.Load(GlowPaths.Settings(_sd));
         c.ApplyArgs(_argv);
-        // "NaN" parses as a double and survives GlowConfig's clamp. A bad value
-        // keeps the default, as every other key does.
-        if (double.IsNaN(c.Intensity)) c.Intensity = new GlowConfig().Intensity;
         _fadeStep = FadeStep(c);
         return c;
     }
@@ -961,6 +972,9 @@ static class Glow
     // ---------------------------------------------------------------- tray
     static NOTIFYICONDATA _nid;
     static bool _trayAdded;
+    // Broadcast when Explorer (re)creates the taskbar. Icons do not survive an
+    // Explorer restart, and at login the overlay can start before the tray exists.
+    static readonly uint WM_TASKBARCREATED = RegisterWindowMessage("TaskbarCreated");
     // What the icon shows, so it is redrawn only when that changes. Emptied to
     // force a redraw, e.g. after a display change that may have moved the DPI.
     static string _trayState = "";
@@ -1275,6 +1289,10 @@ static class Glow
     // ------------------------------------------------------------ wndproc
     static IntPtr Proc(IntPtr h, uint msg, IntPtr w, IntPtr l)
     {
+        if (msg == WM_TASKBARCREATED && msg != 0 && h == _owner) {
+            if (Shell_NotifyIcon(NIM_ADD, ref _nid)) _trayAdded = true;
+            return IntPtr.Zero;
+        }
         switch (msg) {
             case WM_TIMER:
                 if (w == ID_POLL) { PollTick(); return IntPtr.Zero; }

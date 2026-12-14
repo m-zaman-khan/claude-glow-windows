@@ -22,12 +22,14 @@ public static class GlowArgs
     static string Name(string a) { return a.TrimStart('-', '/').ToLowerInvariant(); }
 
     // True if the flag is present as -flag, --flag or /flag, case-insensitive.
-    public static bool Has(string[] args, string flag)
+    public static bool Has(string[] args, string flag) { return IndexOf(args, flag) >= 0; }
+
+    public static int IndexOf(string[] args, string flag)
     {
-        if (args == null) return false;
+        if (args == null) return -1;
         string f = flag.ToLowerInvariant();
-        foreach (string a in args) if (IsSwitch(a) && Name(a) == f) return true;
-        return false;
+        for (int i = 0; i < args.Length; i++) if (IsSwitch(args[i]) && Name(args[i]) == f) return i;
+        return -1;
     }
 
     // The token after -key, or null.
@@ -207,11 +209,15 @@ public static class GlowPaths
     // A -StateDir that names the default directory IS the default - however it is
     // spelled - so the overlay started at login and the one a hook revives with
     // -StateDir "%root%." are the same instance.
+    // A path that isn't one (a quote in it would inject arguments into every
+    // process started with it) or a network path (touching it hands the host this
+    // account's NTLM hash) is the default too.
     public static string Resolve(string arg)
     {
         if (string.IsNullOrEmpty(arg) || arg.Trim().Length == 0) return DefaultStateDir;
-        string f = Full(arg.Trim().Trim('"'));
-        return IsDefault(f) ? DefaultStateDir : f;
+        string f;
+        try { f = Path.GetFullPath(arg.Trim().Trim('"')).TrimEnd('\\', '/'); } catch { return DefaultStateDir; }
+        return f.StartsWith(@"\\", StringComparison.Ordinal) || IsDefault(f) ? DefaultStateDir : f;
     }
 
     public static bool IsDefault(string stateDir)
@@ -280,19 +286,21 @@ public static class GlowState
     public static List<WaitingSession> ListSessions(string sd, GlowConfig cfg, DateTime utcNow, Dictionary<string, ClaudeSessionInfo> claude)
     {
         List<WaitingSession> list = new List<WaitingSession>();
-        string[] files;
-        try { files = Directory.GetFiles(GlowPaths.Sessions(sd)); } catch { return list; }
-        foreach (string f in files) {
-            DateTime written;
-            try { written = System.IO.File.GetLastWriteTimeUtc(f); } catch { continue; }
-            TimeSpan age = utcNow - written;
+        FileInfo[] files;
+        try { files = new DirectoryInfo(GlowPaths.Sessions(sd)).GetFiles(); } catch { return list; }
+        foreach (FileInfo fi in files) {
+            // From the listing itself. A separate stat of a marker deleted since
+            // reads 1601, which made it a long-waiting block for one tick: a
+            // flash of glow, and a sound or toast for a wait already over.
+            string f = fi.FullName;
+            TimeSpan age = utcNow - fi.LastWriteTimeUtc;
             if (age < TimeSpan.Zero) age = TimeSpan.Zero;
             bool done = f.EndsWith(".done", StringComparison.OrdinalIgnoreCase);
-            if (done && age.TotalMilliseconds >= cfg.GraceMs + cfg.DoneTtlMs) continue;
+            if (done && Spent(age, cfg)) continue;
 
             WaitingSession s = new WaitingSession();
             s.File = f;
-            s.Key = done ? Path.GetFileNameWithoutExtension(f) : Path.GetFileName(f);
+            s.Key = done ? Path.GetFileNameWithoutExtension(f) : fi.Name;
             s.Kind = done ? WaitKind.Done : WaitKind.Blocked;
             s.Project = ReadFirstLine(f);
             s.Name = NameFor(s.Project, s.Key);
@@ -322,7 +330,7 @@ public static class GlowState
         try {
             foreach (string f in Directory.GetFiles(GlowPaths.Sessions(sd), "*.done")) {
                 try {
-                    if ((utcNow - System.IO.File.GetLastWriteTimeUtc(f)).TotalMilliseconds >= cfg.GraceMs + cfg.DoneTtlMs) {
+                    if (Spent(utcNow - System.IO.File.GetLastWriteTimeUtc(f), cfg)) {
                         System.IO.File.Delete(f);
                         n++;
                     }
@@ -342,7 +350,7 @@ public static class GlowState
         try {
             foreach (string f in Directory.GetFiles(GlowPaths.Sessions(sd), "*.done")) {
                 try {
-                    if ((utcNow - System.IO.File.GetLastWriteTimeUtc(f)).TotalMilliseconds >= cfg.GraceMs + cfg.DoneTtlMs) {
+                    if (Spent(utcNow - System.IO.File.GetLastWriteTimeUtc(f), cfg)) {
                         System.IO.File.SetLastWriteTimeUtc(f, utcNow.AddMilliseconds(-cfg.GraceMs));
                         n++;
                     }
@@ -371,6 +379,9 @@ public static class GlowState
         }
         return swept;
     }
+
+    // A finished turn past grace + TTL. In double: two large ints overflow.
+    static bool Spent(TimeSpan age, GlowConfig cfg) { return age.TotalMilliseconds >= (double)cfg.GraceMs + cfg.DoneTtlMs; }
 
     public static void Dismiss(string sd, string key)
     {
@@ -416,7 +427,7 @@ public static class GlowState
     internal static byte[] ReadShared(string path, int max)
     {
         using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) {
-            byte[] buf = new byte[Math.Min(max, (int)fs.Length)];
+            byte[] buf = new byte[(int)Math.Min(max, fs.Length)];
             int read = 0;
             while (read < buf.Length) { int r = fs.Read(buf, read, buf.Length - read); if (r <= 0) break; read += r; }
             if (read < buf.Length) Array.Resize(ref buf, read);
@@ -698,12 +709,16 @@ public static class GlowHealth
         dirs.Add(d);
     }
 
-    // Wired when its settings.json mentions claude-glow, the rule Test-GlowHook uses.
+    // Wired when its settings.json names something in a claude-glow folder, the
+    // rule Test-GlowHook uses; a bare "claude-glow" would match claude-glow-windows.
     public static bool IsWired(string configDir)
     {
         try {
             string p = Path.Combine(configDir, "settings.json");
-            return File.Exists(p) && Encoding.UTF8.GetString(GlowState.ReadShared(p, 1 << 22)).IndexOf("claude-glow", StringComparison.OrdinalIgnoreCase) >= 0;
+            if (!File.Exists(p)) return false;
+            string s = Encoding.UTF8.GetString(GlowState.ReadShared(p, 1 << 22));
+            return s.IndexOf("\\claude-glow\\", StringComparison.OrdinalIgnoreCase) >= 0
+                || s.IndexOf("/claude-glow/", StringComparison.OrdinalIgnoreCase) >= 0;
         } catch { return false; }
     }
 

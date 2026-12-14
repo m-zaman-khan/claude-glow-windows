@@ -54,7 +54,18 @@ public static class GlowToast
             if (eq <= 0 || !part.Substring(0, eq).Equals("session", StringComparison.OrdinalIgnoreCase)) continue;
             try { key = Uri.UnescapeDataString(part.Substring(eq + 1)); } catch (UriFormatException) { key = null; }
         }
-        return string.IsNullOrEmpty(key) ? null : "jump";
+        if (!IsSessionId(key)) { key = null; return null; }
+        return "jump";
+    }
+
+    // The link comes from anywhere, and only a Claude Code session id can be
+    // jumped to: letters, digits, '-', '_' and '.', as a UUID is.
+    static bool IsSessionId(string s)
+    {
+        if (string.IsNullOrEmpty(s) || s.Length > 128) return false;
+        foreach (char c in s)
+            if (!(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_' || c == '.')) return false;
+        return true;
     }
 
     // Windows caps a toast tag at 64 characters. Session ids fit; the longer
