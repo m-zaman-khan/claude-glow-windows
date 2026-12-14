@@ -37,46 +37,48 @@ foreach ($lnk in $shortcutPath, $startMenuPath) {
         Write-Host "Removed $lnk"
     }
 }
+# Task Manager's enabled/disabled state for the Startup entry outlives the .lnk.
+Remove-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder' `
+                    -Name 'Claude Code Glow.lnk' -ErrorAction SilentlyContinue
 
 # --- Toasts ----------------------------------------------------------------
 # The claude-glow: link and the toast app id. Quiet if they were never there.
 Unregister-GlowProtocol
 Unregister-GlowToastApp
+# Windows adds this for the app id on its first toast.
+Remove-Item -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings\ClaudeCode.Glow' `
+            -Recurse -Force -ErrorAction SilentlyContinue
 
 # --- Hooks -----------------------------------------------------------------
-foreach ($settingsPath in $settingsPaths) {
-    if (-not (Test-Path -LiteralPath $settingsPath)) { continue }
-    $backup = "$settingsPath.claude-glow-backup-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
-    Copy-Item -LiteralPath $settingsPath -Destination $backup
-
-    $settings = Read-GlowSettings -Path $settingsPath
-    $settings = Remove-GlowHook -Settings $settings
-    Write-GlowSettings -Settings $settings -Path $settingsPath
-    Write-Host "Unwired hooks from $settingsPath"
-}
-
-# --- WSL hooks -------------------------------------------------------------
-# Cleaned automatically whether or not -Wsl was used at install time, so an
-# uninstall never leaves hooks pointing at a flag file nothing writes.
+# WSL hooks are cleaned whether or not -Wsl was used at install time, so an
+# uninstall never leaves hooks pointing at a launcher that is gone.
 $distro = Get-WslDefaultDistro
 if ($distro) {
     $target = Get-WslGlowTarget -Distro $distro -WindowsScriptPath (Join-Path $stateDir 'glow.sh')
-    if ($target -and (Test-Path -LiteralPath $target.SettingsPath)) {
-        $wslSettings = Read-GlowSettings -Path $target.SettingsPath
-        $wslBefore   = ($wslSettings | ConvertTo-Json -Depth 32)
-        $wslSettings = Remove-GlowHook -Settings $wslSettings
-        if (($wslSettings | ConvertTo-Json -Depth 32) -ne $wslBefore) {
-            $wslBackup = "$($target.SettingsPath).claude-glow-backup-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
-            Copy-Item -LiteralPath $target.SettingsPath -Destination $wslBackup
-            Write-GlowSettings -Settings $wslSettings -Path $target.SettingsPath
-            Write-Host "Unwired WSL hooks for '$($target.Distro)' (backup: $wslBackup)"
-        }
+    if ($target) { $settingsPaths += $target.SettingsPath }
+}
+foreach ($settingsPath in $settingsPaths) {
+    if (-not (Test-Path -LiteralPath $settingsPath)) { continue }
+    # One unreadable file must not stop the rest of the uninstall.
+    try {
+        $settings = Read-GlowSettings -Path $settingsPath
+        $before   = $settings | ConvertTo-Json -Depth 32
+        $settings = Remove-GlowHook -Settings $settings
+        # A file with none of our hooks is left byte for byte as it was.
+        if (($settings | ConvertTo-Json -Depth 32) -eq $before) { continue }
+        $backup = "$settingsPath.claude-glow-backup-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
+        Copy-Item -LiteralPath $settingsPath -Destination $backup
+        Write-GlowSettings -Settings $settings -Path $settingsPath
+        Write-Host "Unwired hooks from $settingsPath (backup: $backup)"
+    } catch {
+        Write-Warning "Could not unwire $settingsPath - remove its claude-glow hooks by hand. $_"
     }
 }
 
 # --- State -----------------------------------------------------------------
 if (Test-Path -LiteralPath $stateDir) {
     Remove-Item -LiteralPath $stateDir -Recurse -Force -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $stateDir) { Write-Warning "Could not remove all of $stateDir; something still has a file in it open." }
 }
 
 Write-Host ''

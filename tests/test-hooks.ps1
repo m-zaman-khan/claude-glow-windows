@@ -120,6 +120,28 @@ Assert 'prettier still there'       (@($clean.hooks.PostToolUse).Count -eq 1)
 Assert 'emptied events dropped'     (-not $clean.hooks.Contains('UserPromptSubmit'))
 Assert 'top-level keys survive'     ($clean['model'] -eq 'opus')
 
+Write-Host 'leaves what is not ours'
+$odd = ConvertTo-GlowHashtable (@'
+{
+  "hooks": {
+    "Stop": [ { "hooks": [ { "type": "command", "command": "node C:\\code\\claude-glow-windows\\notify.js" } ] } ],
+    "PreToolUse": [ { "matcher": "askuserquestion", "hooks": [ { "type": "command", "command": "say ask" } ] } ],
+    "SessionStart": [ { "matcher": "x", "hooks": [] }, { "matcher": "y" } ],
+    "Setup": []
+  }
+}
+'@ | ConvertFrom-Json)
+$before    = $odd | ConvertTo-Json -Depth 32 -Compress
+$oddMerged = Roundtrip (Merge-GlowHook -Settings $odd -LauncherPath $launcher)
+Assert 'a hook that only mentions claude-glow in a folder name is not ours' (
+    @(@($oddMerged.hooks.Stop)[0]['hooks'] | Where-Object { $_['command'] -like 'node *' }).Count -eq 1)
+Assert 'a matcher differing only in case is a different group' (
+    @($oddMerged.hooks.PreToolUse).Count -eq 2 -and @(@($oddMerged.hooks.PreToolUse)[0]['hooks']).Count -eq 1)
+$oddClean = Roundtrip (Remove-GlowHook -Settings $oddMerged)
+Assert 'uninstall puts every one of them back exactly' (($oddClean | ConvertTo-Json -Depth 32 -Compress) -eq $before)
+Assert 'an empty hooks object survives an uninstall' (
+    (Remove-GlowHook -Settings ([ordered] @{ hooks = [ordered] @{} })).Contains('hooks'))
+
 Write-Host 'wsl wiring'
 $wslScript = '/mnt/c/Users/test user/AppData/Local/claude-glow/glow.sh'
 $w = Roundtrip (Merge-GlowHook -Settings ([ordered] @{}) -LauncherPath $wslScript -ShExe '/bin/sh')
@@ -196,6 +218,12 @@ $virgin = ConvertTo-GlowHashtable ('{"model":"opus"}' | ConvertFrom-Json)
 $after  = Remove-GlowHook -Settings $virgin
 Assert 'no-op' ($after['model'] -eq 'opus' -and -not $after.Contains('hooks'))
 
+Write-Host 'wsl detection'
+# A stand-in wsl.exe: UTF-16 on stdout like the real one, plus a warning on stderr.
+function wsl.exe { cmd.exe /u /c "echo   NAME      STATE           VERSION& echo * Ubuntu    Running         2& echo wsl: a warning 1>&2" }
+try { Assert 'a warning on stderr does not hide the default distro' ((Get-WslDefaultDistro) -eq 'Ubuntu') }
+finally { Remove-Item Function:\wsl.exe }
+
 # ---------------------------------------------------------------------------
 # The launcher is what actually fixes the multi-session bug, so drive the real
 # generated script rather than trusting that it says the right things.
@@ -264,15 +292,22 @@ Assert 'still works with no CLAUDE_PROJECT_DIR' ((Get-SessionCount) -eq 1)
 Assert 'and clears again' ((Get-SessionCount) -eq 0)
 if ($saved) { $env:CLAUDE_PROJECT_DIR = $saved }
 
+Invoke-Launcher 'C:/Users/x/proj' 'on'
+Assert 'a forward-slash project dir still gets a marker' ((Get-SessionCount) -eq 1)
+Invoke-Launcher 'C:/Users/x/proj' 'off'
+Invoke-Launcher 'x/../../escaped' 'on'
+Assert '  and cannot climb out of sessions\' (-not (Test-Path -LiteralPath (Join-Path $stateDir 'escaped')))
+Invoke-Launcher 'x/../../escaped' 'off'
+
 # --- session precision: two sessions in ONE project -------------------------
 Write-Host 'glow.cmd keyed on CLAUDE_CODE_SESSION_ID'
 function Invoke-Session {
-    param([string] $SessionId, [string] $Action, [string] $Project = 'C:\same\repo')
+    param([string] $SessionId, [string] $Action, [string] $Project = 'C:\same\repo', [string] $Cmd = $L.Cmd)
     $ps = $env:CLAUDE_CODE_SESSION_ID; $pp = $env:CLAUDE_PROJECT_DIR
     if ($SessionId) { $env:CLAUDE_CODE_SESSION_ID = $SessionId }
     else { Remove-Item Env:\CLAUDE_CODE_SESSION_ID -ErrorAction SilentlyContinue }
     $env:CLAUDE_PROJECT_DIR = $Project
-    try { & cmd.exe /c $L.Cmd $Action 2>&1 | Out-Null }
+    try { & cmd.exe /c $Cmd $Action 2>&1 | Out-Null }
     finally {
         if ($null -eq $ps) { Remove-Item Env:\CLAUDE_CODE_SESSION_ID -ErrorAction SilentlyContinue } else { $env:CLAUDE_CODE_SESSION_ID = $ps }
         if ($null -eq $pp) { Remove-Item Env:\CLAUDE_PROJECT_DIR     -ErrorAction SilentlyContinue } else { $env:CLAUDE_PROJECT_DIR = $pp }
@@ -377,6 +412,16 @@ Invoke-Session 'sess-proj' 'off' ''
 Invoke-Session 'sess-proj' 'on' "C:\t\caf$([char] 0xE9) $([char] 0x65E5)$([char] 0x672C)"
 Assert 'a non-ASCII path still creates the marker' (Test-Path -LiteralPath $marker)
 Invoke-Session 'sess-proj' 'off' ''
+
+# The state dir sits under the user profile, and a user name may hold ! or %.
+Write-Host 'glow.cmd under a path with ! and %'
+$oddDir = Join-Path $env:TEMP "claude-glow-odd $PID !x! 100%"
+$O = Write-GlowLauncher -StateDir $oddDir
+try {
+    Invoke-Session 'sess-odd' 'on' -Cmd $O.Cmd
+    Assert 'the marker lands in its own sessions folder' (Test-Path -LiteralPath (Join-Path $oddDir 'sessions\sess-odd'))
+    Assert '  and the heartbeat beside it'              (Test-Path -LiteralPath (Join-Path $oddDir 'heartbeat'))
+} finally { Remove-Item -LiteralPath $oddDir -Recurse -Force -ErrorAction SilentlyContinue }
 
 # glow.sh is the WSL twin. Git for Windows' sh runs it well enough to check the
 # marker; without one, skip.
