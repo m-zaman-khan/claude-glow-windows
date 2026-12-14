@@ -203,6 +203,7 @@ internal static partial class GlowSettings
     static void DrawText(Graphics g, string s, Font f, Color c, RectangleF r, StringAlignment h, StringAlignment v)
     {
         if (string.IsNullOrEmpty(s) || c.A == 0) return;
+        if (DWrite.TryDraw(g, s, f, c, r, h, v)) return;
         using (StringFormat sf = (StringFormat)StringFormat.GenericTypographic.Clone())
         using (SolidBrush b = new SolidBrush(c)) {
             sf.Alignment = h;

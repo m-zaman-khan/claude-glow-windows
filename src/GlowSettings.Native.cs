@@ -17,6 +17,8 @@ internal static partial class GlowSettings
         internal readonly Bitmap View;
         readonly IntPtr dc, dib, old;
 
+        internal IntPtr Dc { get { return dc; } }
+
         internal Surface(int w, int h)
         {
             Width = w; Height = h;

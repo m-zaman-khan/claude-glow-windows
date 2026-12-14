@@ -16,6 +16,8 @@ internal static partial class GlowSettings
         internal float Measure(string s, Font f)
         {
             if (string.IsNullOrEmpty(s)) return 0;
+            float w;
+            if (DWrite.TryMeasure(s, f, out w)) return w;
             if (meter == null) {
                 meter = Graphics.FromImage(new Bitmap(1, 1));
                 meter.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
@@ -52,7 +54,8 @@ internal static partial class GlowSettings
                 if (buffer != null) buffer.Dispose();
                 buffer = new Surface(need.Width, need.Height);
             }
-            using (Graphics g = Graphics.FromImage(buffer.View)) {
+            using (Graphics g = Graphics.FromImage(buffer.View))
+            using (DWrite.Bind(buffer, g, !Pal.Glass)) {
                 g.SetClip(new Rectangle(0, 0, r.Width, r.Height));
                 g.TextRenderingHint = TextHint;
                 if (backdrop) {

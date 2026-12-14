@@ -64,6 +64,47 @@ try {
     Assert 'dark: labels FAFAFA, hints D4D4D8'  ((Hex $dark 'Text') -eq 'FAFAFA' -and (Hex $dark 'Muted') -eq 'D4D4D8')
     Assert 'light: labels 18181B, hints 3F3F46' ((Hex $light 'Text') -eq '18181B' -and (Hex $light 'Muted') -eq '3F3F46')
 
+    Write-Host 'text rendering'
+    $TextT = $GS.GetNestedType('DWrite', [Reflection.BindingFlags]'NonPublic')
+    Assert 'a DirectWrite text engine exists' ($null -ne $TextT)
+    if ($TextT) {
+        Assert 'and starts on this machine' ([bool]$TextT.GetProperty('Available', $np).GetValue($null))
+        $SurfT  = $GS.GetNestedType('Surface', [Reflection.BindingFlags]'NonPublic')
+        $fonts  = [Activator]::CreateInstance($FontsT, $ni, $null, [object[]]@([single]1), $null)
+        $hint   = Font-Of 'Hint'
+        $phrase = 'A permission or a question'
+        # Summed brightness the text adds over the glass backdrop, and how many pixels it lights.
+        function Render([bool] $direct) {
+            $s = [Activator]::CreateInstance($SurfT, $ni, $null, [object[]]@(300, 30), $null)
+            $view = $SurfT.GetField('View', $ni).GetValue($s)
+            $g = [Drawing.Graphics]::FromImage($view)
+            $g.Clear([Drawing.Color]::FromArgb(204, 0x18, 0x18, 0x1C))
+            $g.TextRenderingHint = [Drawing.Text.TextRenderingHint]::AntiAliasGridFit
+            $bind = if ($direct) { $TextT.GetMethod('Bind', $np).Invoke($null, [object[]]@($s, $g, $false)) } else { $null }
+            $GS.GetMethod('DrawText', $np).Invoke($null, [object[]]@($g, $phrase, $hint, [Drawing.Color]::FromArgb(0xD4, 0xD4, 0xD8),
+                [Drawing.RectangleF]::new(4, 0, 290, 30), [Drawing.StringAlignment]::Near, [Drawing.StringAlignment]::Center))
+            if ($bind) { $bind.Dispose() }
+            $g.Dispose()
+            $sum = 0.0; $lit = 0; $base = 0x18 * 0.8
+            for ($y = 0; $y -lt 30; $y++) { for ($x = 0; $x -lt 300; $x++) {
+                $p = $view.GetPixel($x, $y); $d = ($p.R + $p.G + $p.B) / 3.0 * $p.A / 255 - $base
+                if ($d -gt 0) { $sum += $d; if ($d -gt 20) { $lit++ } }
+            } }
+            $s.Dispose()
+            New-Object psobject -Property @{ Sum = $sum; Lit = $lit }
+        }
+        $gdi = Render $false; $dw = Render $true
+        Assert ("GDI+ and DirectWrite both draw it ({0} / {1} px lit)" -f $gdi.Lit, $dw.Lit) ($gdi.Lit -gt 50 -and $dw.Lit -gt 50)
+        Assert ("DirectWrite strokes are fuller: {0:N0} vs {1:N0} (want 1.1x)" -f $dw.Sum, $gdi.Sum) ($dw.Sum -ge 1.1 * $gdi.Sum)
+        $margs = [object[]]@($phrase, $hint, [single]0)
+        $measured = [bool]$TextT.GetMethod('TryMeasure', $np).Invoke($null, $margs)
+        $mg = [Drawing.Graphics]::FromImage((New-Object Drawing.Bitmap(1, 1)))
+        $sf = [Drawing.StringFormat]::GenericTypographic.Clone(); $sf.FormatFlags = $sf.FormatFlags -bor [Drawing.StringFormatFlags]::MeasureTrailingSpaces
+        $gw = $mg.MeasureString($phrase, $hint, [Drawing.PointF]::Empty, $sf).Width
+        Assert ("measured by DirectWrite within 2 px of GDI+ ({0:N1} vs {1:N1})" -f $margs[2], $gw) ($measured -and [Math]::Abs($margs[2] - $gw) -le 2)
+        $fonts.Dispose()
+    }
+
     # No pulse, so the window is fully idle for the CPU check. Toast starts on for
     # answers so the test can switch it off, never on.
     Set-Content -LiteralPath (Join-Path $sd 'settings.ini') -Value 'pulse=false', 'toastDone=true' -Encoding ASCII
