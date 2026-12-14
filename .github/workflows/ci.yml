@@ -24,7 +24,7 @@ jobs:
       run:
         shell: ${{ matrix.shell }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Report host version
         run: $PSVersionTable | Format-List | Out-String | Write-Host
       - name: Hook merge and unmerge
@@ -43,7 +43,7 @@ jobs:
       run:
         shell: powershell
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Window geometry per monitor
         run: .\tests\test-overlay.ps1
       - name: When the glow is allowed to appear

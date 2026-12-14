@@ -13,7 +13,7 @@ $testStart = Get-Date
 $sess   = Join-Path $state 'sessions'
 $fails  = 0
 function Assert { param([string] $N, [bool] $C)
-    if ($C) { Write-Host "  ok   $N" } else { Write-Host "  FAIL $N" -ForegroundColor Red; $script:fails++ } }
+    if ($C) { Write-Host "  ok   $N" } else { Write-Host "  FAIL $N" -ForegroundColor Red; if ($env:GITHUB_ACTIONS) { Write-Host "::error title=test-e2e.ps1::$N" }; $script:fails++ } }
 
 $claude = (Get-Command claude -ErrorAction SilentlyContinue).Source
 if (-not $claude) { $claude = Join-Path $env:USERPROFILE '.local\bin\claude.exe' }

@@ -16,7 +16,7 @@ public static class JumpProbe {
 
 $script:fail = 0
 function Check([string] $name, [bool] $ok) {
-    if ($ok) { Write-Host "  ok    $name" } else { Write-Host "  FAIL  $name" -ForegroundColor Red; $script:fail++ }
+    if ($ok) { Write-Host "  ok    $name" } else { Write-Host "  FAIL  $name" -ForegroundColor Red; if ($env:GITHUB_ACTIONS) { Write-Host "::error title=test-jump.ps1::$name" }; $script:fail++ }
 }
 function New-Info([string] $id, [int] $procId, [string] $entry, [string] $cwd) {
     $i = New-Object ClaudeSessionInfo

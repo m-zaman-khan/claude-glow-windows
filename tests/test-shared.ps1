@@ -7,13 +7,13 @@ $here = Join-Path (Split-Path -Parent $PSScriptRoot) 'src'
 $refs = if ($PSVersionTable.PSEdition -eq 'Core') {
     @('System.Drawing.Primitives', 'System.Drawing.Common', 'System.Collections', 'System.Threading',
       'System.Diagnostics.Process', 'System.Runtime.InteropServices', 'System.ComponentModel.Primitives',
-      'System.Text.Encoding.CodePages', 'System.Console', 'System.Text.RegularExpressions')
+      'System.Text.Encoding.CodePages', 'System.Text.Encoding.Extensions', 'System.Console', 'System.Text.RegularExpressions')
 } else { @('System.Drawing') }
 Add-Type -Path (Join-Path $here 'GlowShared.cs') -ReferencedAssemblies $refs
 
 $script:fail = 0
 function Check([string] $name, [bool] $ok) {
-    if ($ok) { Write-Host "  ok    $name" } else { Write-Host "  FAIL  $name" -ForegroundColor Red; $script:fail++ }
+    if ($ok) { Write-Host "  ok    $name" } else { Write-Host "  FAIL  $name" -ForegroundColor Red; if ($env:GITHUB_ACTIONS) { Write-Host "::error title=test-shared.ps1::$name" }; $script:fail++ }
 }
 function Age([string] $path, [double] $seconds) {
     [IO.File]::SetLastWriteTimeUtc($path, [DateTime]::UtcNow.AddSeconds(-$seconds))

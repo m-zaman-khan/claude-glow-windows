@@ -24,7 +24,7 @@ New-Item -ItemType Directory -Path $sess -Force | Out-Null
 [IO.File]::WriteAllText($ini, "pulse=false`r`n")
 $fails = 0
 function Assert { param([string] $N, [bool] $C)
-    if ($C) { Write-Host "  ok   $N" } else { Write-Host "  FAIL $N" -ForegroundColor Red; $script:fails++ } }
+    if ($C) { Write-Host "  ok   $N" } else { Write-Host "  FAIL $N" -ForegroundColor Red; if ($env:GITHUB_ACTIONS) { Write-Host "::error title=test-grace.ps1::$N" }; $script:fails++ } }
 
 function Get-Edge {
     $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds

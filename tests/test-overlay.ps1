@@ -39,7 +39,7 @@ $err     = Join-Path $env:TEMP 'claude-glow-test-stderr.txt'
 $out     = Join-Path $env:TEMP 'claude-glow-test-stdout.txt'
 $fails   = 0
 function Assert { param([string]$N, [bool]$C)
-    if ($C) { Write-Host "  ok   $N" } else { Write-Host "  FAIL $N" -ForegroundColor Red; $script:fails++ } }
+    if ($C) { Write-Host "  ok   $N" } else { Write-Host "  FAIL $N" -ForegroundColor Red; if ($env:GITHUB_ACTIONS) { Write-Host "::error title=test-overlay.ps1::$N" }; $script:fails++ } }
 
 $testState = Join-Path $env:TEMP "claude-glow-overlay-$PID"
 $sessions  = Join-Path $testState 'sessions'

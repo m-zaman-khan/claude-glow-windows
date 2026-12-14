@@ -22,7 +22,7 @@ Add-Type -AssemblyName System.Drawing
 
 $fails = 0
 function Assert([string] $name, [bool] $ok) {
-    if ($ok) { Write-Host "  ok    $name" } else { Write-Host "  FAIL  $name" -ForegroundColor Red; $script:fails++ }
+    if ($ok) { Write-Host "  ok    $name" } else { Write-Host "  FAIL  $name" -ForegroundColor Red; if ($env:GITHUB_ACTIONS) { Write-Host "::error title=test-settings.ps1::$name" }; $script:fails++ }
 }
 
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ('glow-settings-' + [Guid]::NewGuid().ToString('N'))

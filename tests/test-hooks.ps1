@@ -13,6 +13,7 @@ function Assert {
         Write-Host "  ok   $Name"
     } else {
         Write-Host "  FAIL $Name" -ForegroundColor Red
+        if ($env:GITHUB_ACTIONS) { Write-Host "::error title=test-hooks.ps1::$Name" }
         $script:fails++
     }
 }
