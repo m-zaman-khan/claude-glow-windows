@@ -20,6 +20,7 @@ Claude Code Glow has three parts that never talk to each other directly. They on
 | `heartbeat` | every hook run | Empty. Its timestamp is the last hook run, shown in the window's health line. |
 | `glow.png` | the installer | The ring icon used by toasts |
 | `installer` | the installer | Path of the `install.ps1` that set this up; **Fix it** runs it with `-HooksOnly` to re-wire the hooks |
+| `uninstall.ps1`, `scripts\hooks-lib.ps1` | the installer | A copy of the uninstaller, so **More › Uninstall** and Windows Settings › Apps work after the install folder is gone |
 | `pid`, `claude-glow.log` | the overlay | |
 
 ## Hooks

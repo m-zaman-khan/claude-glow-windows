@@ -58,6 +58,7 @@ No admin rights are needed, and the installer shows each step as it goes:
   ✓ Launchers   glow.cmd, glow.sh
   ✓ Hooks       ~\.claude\settings.json  (backup saved)
   ✓ Start menu  Claude Code Glow, opens Settings
+  ✓ Apps list   uninstall from Windows Settings > Apps
   ✓ Autostart   starts with Windows
   ✓ Overlay     running  (pid 18244)
 
@@ -91,7 +92,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
 - Compiles `Glow.exe` into `%LOCALAPPDATA%\claude-glow`.
 - Adds hook entries to each Claude Code `settings.json` for your user, backing each file up first and leaving your other hooks alone.
 - Registers toasts (an app id and a `claude-glow:` link) under `HKCU`.
-- Adds a Start menu entry and a Startup shortcut.
+- Adds a Start menu entry, a Startup shortcut, and an entry in Windows Settings › Apps so you can uninstall it like any app.
 
 It is safe to re-run, and re-running it is how you update; your settings are kept. [SECURITY.md](SECURITY.md) lists every file and registry key it touches.
 
@@ -138,22 +139,22 @@ Advanced settings, such as timings, live in `%LOCALAPPDATA%\claude-glow\settings
 
 ## Uninstall
 
-**PowerShell**
+Any of these removes it completely:
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\claude-glow\app\uninstall.ps1"
-```
+- **From the app:** open Claude Code Glow, then **More** › **Uninstall Claude Code Glow…**, and confirm.
+- **From Windows:** **Settings** › **Apps** › **Installed apps**, find **Claude Code Glow**, then **Uninstall**.
+- **From a terminal:**
 
-**Command Prompt**
+  ```powershell
+  powershell -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\claude-glow\uninstall.ps1"
+  ```
 
-```bat
-powershell -NoProfile -ExecutionPolicy Bypass -File "%LOCALAPPDATA%\claude-glow\app\uninstall.ps1"
-```
+  In Command Prompt, use `%LOCALAPPDATA%` in place of `$env:LOCALAPPDATA`.
 
-If you installed from a clone, run `.\uninstall.ps1` from it the same way. Uninstalling:
+Uninstalling:
 
 - Stops the overlay.
-- Removes the shortcuts, the toast registration and the hook entries, backing up `settings.json` first.
+- Removes the shortcuts, the toast registration, the Installed apps entry and the hook entries, backing up each changed `settings.json` first.
 - Deletes `%LOCALAPPDATA%\claude-glow`, your settings included.
 
 ## Troubleshooting

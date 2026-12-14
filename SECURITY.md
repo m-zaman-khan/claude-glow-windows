@@ -12,11 +12,12 @@ Everything is per-user. Nothing needs admin rights, and nothing outside this lis
 
 | What | Where |
 | --- | --- |
-| The app and its state | `%LOCALAPPDATA%\claude-glow\` (`Glow.exe`, the hook launchers, `settings.ini`, session markers, the log; plus `app\` for one-line installs) |
+| The app and its state | `%LOCALAPPDATA%\claude-glow\` (`Glow.exe`, the hook launchers, a copy of `uninstall.ps1` and its library, `settings.ini`, session markers, the log; plus `app\` for one-line installs) |
 | Claude Code hook entries | each user `settings.json` under `%USERPROFILE%\.claude*` and `CLAUDE_CONFIG_DIR`, with a timestamped `.claude-glow-backup-*` copy written first. Other hooks and settings are left untouched. |
 | WSL hook entries (`-Wsl` only) | `~/.claude/settings.json` in the distro, backed up the same way |
 | Toast app id | `HKCU\Software\Classes\AppUserModelId\ClaudeCode.Glow` |
 | `claude-glow:` link handler | `HKCU\Software\Classes\claude-glow` |
+| Windows Settings › Apps entry | `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\ClaudeCodeGlow`, which runs the uninstaller kept in the state directory |
 | Start menu and Startup shortcuts | `Claude Code Glow.lnk`, plus its Startup-approved entry under `HKCU\...\Explorer\StartupApproved\StartupFolder` |
 
 `uninstall.ps1` removes all of it.
