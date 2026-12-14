@@ -100,7 +100,11 @@ static class Glow
     // Unicode, to match RegisterClassEx: the ANSI DefWindowProc read the title
     // in WM_NCCREATE as one byte, "c", and nothing could find the window by name.
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr DefWindowProc(IntPtr h, uint m, IntPtr w, IntPtr l);
-    [DllImport("user32.dll")] static extern int GetMessage(out MSG m, IntPtr h, uint a, uint b);
+    [DllImport("user32.dll")] static extern bool PeekMessage(out MSG m, IntPtr h, uint a, uint b, uint remove);
+    [DllImport("user32.dll")] static extern uint MsgWaitForMultipleObjectsEx(uint count, IntPtr[] handles, uint ms, uint wake, uint flags);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindFirstChangeNotification(string path, bool subtree, uint filter);
+    [DllImport("kernel32.dll")] static extern bool FindNextChangeNotification(IntPtr h);
+    [DllImport("kernel32.dll")] static extern bool FindCloseChangeNotification(IntPtr h);
     [DllImport("user32.dll")] static extern bool TranslateMessage(ref MSG m);
     [DllImport("user32.dll")] static extern IntPtr DispatchMessage(ref MSG m);
     [DllImport("user32.dll")] static extern void PostQuitMessage(int code);
@@ -168,6 +172,9 @@ static class Glow
     static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
     const uint SWP_NOSIZE = 0x0001, SWP_NOMOVE = 0x0002, SWP_NOACTIVATE = 0x0010;
     static readonly IntPtr ID_POLL = (IntPtr)1, ID_FADE = (IntPtr)2, ID_PULSE = (IntPtr)3;
+    static readonly IntPtr INVALID_HANDLE_VALUE = new IntPtr(-1);
+    const uint FILE_NOTIFY_CHANGE_FILE_NAME = 0x1, FILE_NOTIFY_CHANGE_SIZE = 0x8, FILE_NOTIFY_CHANGE_LAST_WRITE = 0x10;
+    const uint QS_ALLINPUT = 0x04FF, MWMO_INPUTAVAILABLE = 0x4, PM_REMOVE = 0x1, INFINITE = 0xFFFFFFFF, WAIT_FAILED = 0xFFFFFFFF, WM_QUIT = 0x0012;
     // CMD_EXIT is GlowState.CmdExit: the settings window's Stop posts it too.
     const uint CMD_TEST = 100, CMD_PAUSE = 101, CMD_LOG = 102, CMD_EXIT = GlowState.CmdExit,
                CMD_DISMISS = 104, CMD_SETTINGS = 105, CMD_ROW = 1000;
@@ -215,6 +222,11 @@ static class Glow
     static Dictionary<string, ClaudeSessionInfo> _claude = new Dictionary<string, ClaudeSessionInfo>();
     static int _claudeAt;
     static bool _claudeStale = true;
+    // Quiet: no marker, pause, flag or fresh preview, so nothing can change
+    // except by a write to the state dir, which wakes the loop. The poll then
+    // only has monitors to watch.
+    static bool _watching, _quiet;
+    const int IdlePollMs = 2000;
 
     // ------------------------------------------------------------- strip
     sealed class Strip
@@ -358,14 +370,38 @@ static class Glow
         SyncStrips(true);
         AllowDarkMenus();
         AddTrayIcon();
-        SetTimer(_owner, ID_POLL, (uint)_cfg.PollMs, IntPtr.Zero);
 
+        // Signalled by any change under the state dir: FILE_NAME for markers and
+        // flags coming and going and settings.ini being swapped in, SIZE and
+        // LAST_WRITE for a file rewritten in place. It lets a quiet overlay poll
+        // slowly yet still react at once.
+        IntPtr watch = FindFirstChangeNotification(_sd, true,
+            FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE);
+        _watching = watch != INVALID_HANDLE_VALUE;
+        PollTick();
+        ArmPoll();
+
+        IntPtr[] waits = { watch };
         MSG msg;
-        while (GetMessage(out msg, IntPtr.Zero, 0, 0) > 0) {
-            TranslateMessage(ref msg);
-            DispatchMessage(ref msg);
+        for (bool quit = false; !quit; ) {
+            uint r = MsgWaitForMultipleObjectsEx(_watching ? 1u : 0u, waits, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            if (_watching && r == 0) {
+                // Back to the normal poll, not a tick now: this wakes as a file is
+                // created, before its writer has written it or let go of it.
+                FindNextChangeNotification(watch);
+                if (_quiet) { _quiet = false; ArmPoll(); }
+            } else if (r == WAIT_FAILED) {
+                _watching = _quiet = false;
+                ArmPoll();
+            }
+            while (PeekMessage(out msg, IntPtr.Zero, 0, 0, PM_REMOVE)) {
+                if (msg.message == WM_QUIT) { quit = true; break; }
+                TranslateMessage(ref msg);
+                DispatchMessage(ref msg);
+            }
         }
 
+        if (watch != INVALID_HANDLE_VALUE) FindCloseChangeNotification(watch);
         if (wts) WTSUnRegisterSessionNotification(_owner);
         RemoveTrayIcon();
         foreach (Strip s in _strips) s.Dispose();
@@ -466,6 +502,11 @@ static class Glow
         return c;
     }
 
+    static void ArmPoll()
+    {
+        SetTimer(_owner, ID_POLL, (uint)(_quiet ? Math.Max(_cfg.PollMs, IdlePollMs) : _cfg.PollMs), IntPtr.Zero);
+    }
+
     static DateTime SettingsStamp()
     {
         try { return File.GetLastWriteTimeUtc(GlowPaths.Settings(_sd)); } catch { return DateTime.MinValue; }
@@ -494,7 +535,7 @@ static class Glow
         int poll = _cfg.PollMs;
         _cfg = LoadConfig();
         Log("config  " + Describe(_cfg));
-        if (_cfg.PollMs != poll) SetTimer(_owner, ID_POLL, (uint)_cfg.PollMs, IntPtr.Zero);
+        if (_cfg.PollMs != poll) ArmPoll();
         // Straight away, not on the every-13th-tick path: you are watching the
         // edges while you drag the slider. The tray follows on the next tick.
         SyncStrips(true);
@@ -754,20 +795,17 @@ static class Glow
 
     // ------------------------------------------------------------- pause
     // A file holding the UTC time it ends, shared with the settings window.
-    static bool CheckPause(DateTime now)
+    static bool CheckPause(DateTime now, out bool present)
     {
-        DateTime? until = GlowState.PausedUntil(_sd, now);
+        FileInfo p = new FileInfo(GlowPaths.Paused(_sd));
+        present = p.Exists;
+        DateTime? until = present ? GlowState.PausedUntil(_sd, now) : null;
         bool paused = until != null, ended = false;
-        if (!paused) {
-            string p = GlowPaths.Paused(_sd);
-            try {
-                // Older than a second: an expired pause, not one being written
-                // this instant and read back empty.
-                if (File.Exists(p) && (now - File.GetLastWriteTimeUtc(p)).TotalMilliseconds > 1000) {
-                    GlowState.Resume(_sd);
-                    ended = true;
-                }
-            } catch { }
+        // Older than a second: an expired pause, not one being written this
+        // instant and read back empty.
+        if (present && !paused && (now - p.LastWriteTimeUtc).TotalMilliseconds > 1000) {
+            GlowState.Resume(_sd);
+            ended = true;
         }
         if (ended) Log("resumed (pause ended)");
         else if (paused != _paused)
@@ -905,7 +943,6 @@ static class Glow
             if (n > 0) Log(string.Format(CultureInfo.InvariantCulture, "back    re-showing {0} finished turn(s)", n));
         }
         _away = away;
-        if (!away) GlowState.SweepSpent(_sd, _cfg, now);
     }
 
     // ---------------------------------------------------------- sessions
@@ -935,7 +972,7 @@ static class Glow
         try {
             ReloadIfChanged();
             // Monitors are hotplugged about once a day, not seven times a second.
-            if ((_tick % 13) == 0) SyncStrips(false);
+            if (_quiet || (_tick % 13) == 0) SyncStrips(false);
             // Anything that raises itself topmost later - the taskbar
             // reappearing, another overlay - would otherwise cover the bands
             // until the next on/off cycle.
@@ -948,9 +985,12 @@ static class Glow
             // getting a prompt, or by you dismissing it.
             DateTime now = DateTime.UtcNow;
             Presence(now);
-            List<WaitingSession> list = GlowState.ListSessions(_sd, _cfg, now, _claude);
-            if (CheckSessions(list)) list = GlowState.ListSessions(_sd, _cfg, now, _claude);
-            bool paused = CheckPause(now);
+            int spent;
+            List<WaitingSession> list = GlowState.ListSessions(_sd, _cfg, now, _claude, out spent);
+            if (spent > 0 && !_away) GlowState.SweepSpent(_sd, _cfg, now);
+            if (CheckSessions(list)) list = GlowState.ListSessions(_sd, _cfg, now, _claude, out spent);
+            bool pauseFile;
+            bool paused = CheckPause(now, out pauseFile);
             Alerts(list, paused, now);
             UpdateTray(list, paused);
             UpdateTip(list.Count);
@@ -958,6 +998,9 @@ static class Glow
             WaitKind want = Wanted(list, paused, now, out source);
             SetGlow(want, source, list);
             UpdatePulse();
+
+            bool quiet = _watching && list.Count == 0 && spent == 0 && !pauseFile && want == WaitKind.None;
+            if (quiet != _quiet) { _quiet = quiet; ArmPoll(); }
 
             if (_errorRepeat > 0) {
                 Log(string.Format(CultureInfo.InvariantCulture,

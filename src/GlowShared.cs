@@ -285,28 +285,40 @@ public static class GlowState
     // overlay polls every 150 ms and refreshes its index every few seconds.
     public static List<WaitingSession> ListSessions(string sd, GlowConfig cfg, DateTime utcNow, Dictionary<string, ClaudeSessionInfo> claude)
     {
+        int spent;
+        return ListSessions(sd, cfg, utcNow, claude, out spent);
+    }
+
+    // spent: how many finished turns past grace + TTL it skipped, for SweepSpent.
+    public static List<WaitingSession> ListSessions(string sd, GlowConfig cfg, DateTime utcNow, Dictionary<string, ClaudeSessionInfo> claude, out int spent)
+    {
         List<WaitingSession> list = new List<WaitingSession>();
+        spent = 0;
         FileInfo[] files;
         try { files = new DirectoryInfo(GlowPaths.Sessions(sd)).GetFiles(); } catch { return list; }
-        foreach (FileInfo fi in files) {
-            // From the listing itself. A separate stat of a marker deleted since
-            // reads 1601, which made it a long-waiting block for one tick: a
-            // flash of glow, and a sound or toast for a wait already over.
-            string f = fi.FullName;
-            TimeSpan age = utcNow - fi.LastWriteTimeUtc;
-            if (age < TimeSpan.Zero) age = TimeSpan.Zero;
-            bool done = f.EndsWith(".done", StringComparison.OrdinalIgnoreCase);
-            if (done && Spent(age, cfg)) continue;
+        lock (ProjectsLock) {
+            Dictionary<string, Marker> seen = new Dictionary<string, Marker>(StringComparer.OrdinalIgnoreCase);
+            foreach (FileInfo fi in files) {
+                // From the listing itself. A separate stat of a marker deleted since
+                // reads 1601, which made it a long-waiting block for one tick: a
+                // flash of glow, and a sound or toast for a wait already over.
+                string f = fi.FullName;
+                TimeSpan age = utcNow - fi.LastWriteTimeUtc;
+                if (age < TimeSpan.Zero) age = TimeSpan.Zero;
+                bool done = f.EndsWith(".done", StringComparison.OrdinalIgnoreCase);
+                if (done && Spent(age, cfg)) { spent++; continue; }
 
-            WaitingSession s = new WaitingSession();
-            s.File = f;
-            s.Key = done ? Path.GetFileNameWithoutExtension(f) : fi.Name;
-            s.Kind = done ? WaitKind.Done : WaitKind.Blocked;
-            s.Project = ReadFirstLine(f);
-            s.Name = NameFor(s.Project, s.Key);
-            s.Age = age;
-            s.Visible = age.TotalMilliseconds >= cfg.GraceMs;
-            list.Add(s);
+                WaitingSession s = new WaitingSession();
+                s.File = f;
+                s.Key = done ? Path.GetFileNameWithoutExtension(f) : fi.Name;
+                s.Kind = done ? WaitKind.Done : WaitKind.Blocked;
+                s.Project = ProjectOf(fi, seen);
+                s.Name = NameFor(s.Project, s.Key);
+                s.Age = age;
+                s.Visible = age.TotalMilliseconds >= cfg.GraceMs;
+                list.Add(s);
+            }
+            _projects = seen;
         }
         if (list.Count > 0) {
             if (claude == null) claude = ClaudeSessions.Load();
@@ -408,6 +420,25 @@ public static class GlowState
         return key.Length > 8 ? key.Substring(0, 8) : key;
     }
 
+    // Each marker's first line, re-read only when its timestamp or size moves:
+    // the overlay lists every tick, and a marker's project never changes.
+    sealed class Marker { public DateTime Written; public long Length; public string Project; }
+    static readonly object ProjectsLock = new object();
+    static Dictionary<string, Marker> _projects = new Dictionary<string, Marker>(StringComparer.OrdinalIgnoreCase);
+
+    static string ProjectOf(FileInfo fi, Dictionary<string, Marker> seen)
+    {
+        Marker m;
+        if (!_projects.TryGetValue(fi.FullName, out m) || m.Written != fi.LastWriteTimeUtc || m.Length != fi.Length) {
+            m = new Marker();
+            m.Written = fi.LastWriteTimeUtc;
+            m.Length = fi.Length;
+            m.Project = ReadFirstLine(fi.FullName);
+        }
+        seen[fi.FullName] = m;
+        return m.Project;
+    }
+
     // glow.sh writes UTF-8; glow.cmd's echo writes the console's OEM code page.
     // Try strict UTF-8 first and fall back. Display only, so best effort.
     static string ReadFirstLine(string path)
@@ -489,10 +520,9 @@ public static class GlowState
     public static WaitKind ReadPreview(string sd, DateTime utcNow)
     {
         try {
-            string p = GlowPaths.Preview(sd);
-            if (!System.IO.File.Exists(p)) return WaitKind.None;
-            if ((utcNow - System.IO.File.GetLastWriteTimeUtc(p)).TotalMilliseconds > PreviewMs) return WaitKind.None;
-            return KindOf(System.IO.File.ReadAllText(p));
+            FileInfo p = new FileInfo(GlowPaths.Preview(sd));
+            if (!p.Exists || (utcNow - p.LastWriteTimeUtc).TotalMilliseconds > PreviewMs) return WaitKind.None;
+            return KindOf(System.IO.File.ReadAllText(p.FullName));
         } catch { return WaitKind.None; }
     }
 
