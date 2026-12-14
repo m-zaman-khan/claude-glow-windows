@@ -248,12 +248,8 @@ function Build-GlowExe {
     # A running overlay holds a lock on its own exe, so build beside it and swap.
     $tmp = "$OutputPath.new"
     Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
-    # The overlay, the shared contract and the settings window build into one exe.
-    $dir = Split-Path -Parent $SourcePath
-    $sources = @($SourcePath) + @(foreach ($name in 'GlowShared.cs', 'GlowSettings.cs', 'GlowJump.cs', 'GlowToast.cs') {
-        $p = Join-Path $dir $name
-        if (Test-Path -LiteralPath $p) { $p }
-    })
+    # Every .cs file beside Glow.cs builds into the one exe.
+    $sources = @(Get-ChildItem -LiteralPath (Split-Path -Parent $SourcePath) -Filter *.cs | Sort-Object Name | ForEach-Object FullName)
     # The icon is drawn fresh each build, named after the output so two builds at
     # once never share a file, and dropped once compiled in. It is cosmetic: if
     # it cannot be drawn, build without it rather than fail the install.
