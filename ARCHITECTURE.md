@@ -19,6 +19,7 @@ Claude Code Glow has three parts that never talk to each other directly. They on
 | `glow` | you | Manual test flag. Empty means blocked, `done` means answer ready. Stays until Dismiss all. |
 | `heartbeat` | every hook run | Empty. Its timestamp is the last hook run, shown in the window's health line. |
 | `glow.png` | the installer | The ring icon used by toasts |
+| `installer` | the installer | Path of the `install.ps1` that set this up; **Fix it** runs it with `-HooksOnly` to re-wire the hooks |
 | `pid`, `claude-glow.log` | the overlay | |
 
 ## Hooks

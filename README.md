@@ -81,20 +81,31 @@ It is safe to re-run, and re-running it is how you update; your settings are kep
 
 ## Using it
 
-Type **glow** in Start to open **Claude Code Glow**. On the left is a live preview of your screen with its glow, the status and the sessions waiting now; on the right are the controls:
+Type **glow** in Start to open **Claude Code Glow**.
 
-- **Start / Stop**, **Pause for 1 hour**, and **Show on screen** to light the real edges for about 3 s
-- **Colours** for *blocked* and *answer ready*: pick from a palette tuned to show up on screen edges, type a hex code, or choose any colour
-- **Intensity**, **Thickness**, and a **slow pulse** while blocked
-- **Alerts**: for each kind of wait, choose any mix of **Glow**, **Sound** (the Windows notification sound) and **Toast** (a real Windows toast; clicking it opens that session)
-- **Start with Windows**, **Open log** and **Reset to defaults**
-- **Waiting now**: click a session to bring its window to the front, or dismiss it
+On the left:
 
-Changes save and apply immediately. On Windows 11 the window is frosted glass and follows your light or dark theme; on Windows 10 or with transparency off it draws on a solid background.
+- **Status.** "On", "Paused until 17:45" or "Off", with **Pause for 1 hour**, **Turn off** or **Turn on**. If Claude Code isn't set up somewhere, it says "Not connected to Claude Code" and offers **Fix it**.
+- **Live preview.** A small screen glowing in your colour, with **Show on screen** to light your real edges for a few seconds.
+- **Waiting for you.** Every session that needs you. Click one to bring its window to the front, or dismiss it.
+
+On the right, one box for each moment:
+
+- **When Claude needs you**: it asks a question or wants your permission.
+- **When Claude has finished**: its answer is ready.
+
+Each box has its own **Colour** and switches for **Light up screen edges**, **Play a sound** (the Windows notification sound) and **Show a notification** (a real Windows notification; click it to go to that session). The first box also has **Pulse slowly**.
+
+Under the boxes:
+
+- **Glow appearance** opens Brightness and Width.
+- **More** holds the log file and **Reset to defaults**, which asks before it resets anything.
+
+Changes save and apply immediately. On Windows 11 the window is frosted glass and follows your light or dark theme. On Windows 10, or with transparency off, it draws on a solid background.
 
 **Tray icon.** The orange ring in the notification area shows the state: a filled centre means someone is waiting, and a grey ring means paused. Left-click it to dismiss everything that's waiting. Right-click it for the waiting sessions, Settings, Show on screen, Pause, Dismiss all, Open log and Exit.
 
-**Exit or Stop is a deliberate stop.** The overlay then stays off until you press Start, run the installer again, or log in with Start with Windows on. If the overlay is closed any other way (from Task Manager, say), the next session that needs you starts it again.
+**Turning it off sticks.** Turn off (or Exit in the tray) keeps it off until you turn it on, run the installer again, or log in with Start with Windows on. If the overlay is closed any other way, such as from Task Manager, the next session that needs you starts it again.
 
 Advanced settings, such as timings, live in `%LOCALAPPDATA%\claude-glow\settings.ini`. See [ARCHITECTURE.md](ARCHITECTURE.md#configuration).
 
@@ -136,16 +147,16 @@ Get-Content "$env:LOCALAPPDATA\claude-glow\claude-glow.log" -Tail 40
 
 The log names sessions by project folder only, never by their prompt-derived titles. Please include it in bug reports.
 
-**The glow never appears.** Open Claude Code Glow from Start. The status line shows whether the overlay is running (press Start if not) or paused. Then press **Show on screen**:
+**The glow never appears.** Open Claude Code Glow from Start. The status shows whether it's on (press **Turn on** if not) or paused, and **Fix it** appears if Claude Code isn't connected. Then press **Show on screen**:
 
-- If the edges light, the overlay works and the hooks aren't firing. Check that `%USERPROFILE%\.claude\settings.json` has the `claude-glow` hook entries, or run the installer again.
+- If the edges light, the glow works and Claude Code isn't reaching it. Press **Fix it** if it's shown, or run the installer again.
 - If they don't light, something else is covering the edges or the overlay can't draw. Note what the log says, then open an issue with the log.
 
 **The glow won't clear.** Some session is still waiting on you, which is the glow doing its job. The waiting list in the window or the tray menu shows which session it is; dismiss it there, or left-click the tray icon to dismiss everything.
 
-**The overlay comes back after I closed it.** Ending it from Task Manager isn't a deliberate stop. Use Stop in the window or Exit in the tray.
+**The overlay comes back after I closed it.** Ending it from Task Manager isn't a deliberate stop. Use **Turn off** in the window or Exit in the tray.
 
-**Toasts don't show.** Windows may have notifications off for the app. The Alerts section says so and links to **Settings › System › Notifications**. Turn on **Claude Code Glow** there.
+**Notifications don't show.** Windows may have notifications off for the app. The window says so and links to **Settings › System › Notifications**. Turn on **Claude Code Glow** there.
 
 **The installer won't run.** This is usually the PowerShell execution policy. Use the commands above as written: they pass `-ExecutionPolicy Bypass` for that one run only, and the one-line install isn't affected. After installing, nothing runs through PowerShell.
 
