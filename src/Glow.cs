@@ -1,35 +1,6 @@
-//  Glow.cs - the claude-glow overlay.
-//
-//  Compiled at install time by the csc.exe that ships with the .NET Framework,
-//  so there is no build step for you and no binary for anyone to download. The
-//  same compiler already backs Add-Type, so it is present wherever the
-//  PowerShell version ran. GlowShared.cs (state files, settings, process
-//  control), GlowSettings.cs (the --settings window), GlowJump.cs (bringing a
-//  session's window forward) and GlowToast.cs (Windows toasts) build into the
-//  same exe.
-//
-//  Two decisions account for most of the memory:
-//
-//    * Pure Win32, not WinForms or WPF. A blank WPF window costs ~90MB before
-//      it draws anything. Overlay mode never touches a WinForms type, so the
-//      assembly never loads; only --settings pays for it.
-//    * Four thin edge strips per monitor instead of one full-screen surface.
-//      On a 2256x1504 panel that is 1.2MB of ARGB instead of 12.9MB; the middle
-//      of a full-screen overlay is transparent and never used.
-//
-//  Measured: 30MB working set, 20MB private, ~0.3% idle CPU, 7 threads, from a
-//  20KB exe - against 130MB / 93MB / 14 threads for the PowerShell build this
-//  replaces.
-//
-//  There are two kinds of waiting, and conflating them is what made earlier
-//  versions glow constantly: a finished turn is an FYI that expires by itself,
-//  while a session blocked on a permission prompt holds the screen until it is
-//  dealt with. They glow in different colours, and blocked wins. See Wanted.
-//
-//  Which window is focused is deliberately not consulted. Four chat tabs are one
-//  editor process and a terminal in another window is a Claude host too, so
-//  "a Claude window is frontmost" says nothing about whether you can see the
-//  session that is asking. Earlier versions used it and swallowed signals.
+//  Glow.cs - the overlay: four layered strips per monitor edge, the tray icon,
+//  and the poll of the state dir. Plain Win32: overlay mode must never load
+//  System.Windows.Forms, which only --settings pays for.
 
 using System;
 using System.Collections.Generic;
@@ -48,8 +19,8 @@ using System.Text;
 using System.Threading;
 using Microsoft.Win32;
 
-// The version resource. Task Manager's Startup list and Start read the name and
-// publisher from here; without them the exe reads as junk and gets switched off.
+// Task Manager's Startup list and Start show these; without them the exe reads
+// as junk and gets switched off.
 [assembly: AssemblyTitle("Claude Code Glow")]
 [assembly: AssemblyProduct("Claude Code Glow")]
 [assembly: AssemblyDescription("Screen-edge glow when Claude Code needs you")]
@@ -175,26 +146,20 @@ static class Glow
     static readonly IntPtr INVALID_HANDLE_VALUE = new IntPtr(-1);
     const uint FILE_NOTIFY_CHANGE_FILE_NAME = 0x1, FILE_NOTIFY_CHANGE_SIZE = 0x8, FILE_NOTIFY_CHANGE_LAST_WRITE = 0x10;
     const uint QS_ALLINPUT = 0x04FF, MWMO_INPUTAVAILABLE = 0x4, PM_REMOVE = 0x1, INFINITE = 0xFFFFFFFF, WAIT_FAILED = 0xFFFFFFFF, WM_QUIT = 0x0012;
-    // CMD_EXIT is GlowState.CmdExit: the settings window's Stop posts it too.
+    // The settings window's Stop posts CMD_EXIT too.
     const uint CMD_TEST = 100, CMD_PAUSE = 101, CMD_LOG = 102, CMD_EXIT = GlowState.CmdExit,
                CMD_DISMISS = 104, CMD_SETTINGS = 105, CMD_ROW = 1000;
 
     // ------------------------------------------------------------- state
-    // Defaults, then settings.ini, then the command line, re-read whenever the
-    // file's timestamp moves. Grace, TTL and the rest live in here too.
     static GlowConfig _cfg;
     static string[] _argv;
     static DateTime _settingsStamp;
-    // Where the hooks leave their markers. Overridable with -StateDir so the
-    // tests can run against a throwaway directory: pointing them at the live one
-    // meant an interrupted run could leave a blocked marker behind, and blocked
-    // markers never expire - so the screen stays lit until someone works out why.
     static string _sd, _logPath;
     static readonly List<Strip> _strips = new List<Strip>();
     static WndProc _wndProc;                       // must outlive the window
     static IntPtr _owner;
-    // What is lit (None while dark) and which colour the strips are painted in.
-    // The paint outlives the glow so a fade-out keeps its colour.
+    // _shownKind is the strips' paint, which outlives _want so a fade-out keeps
+    // its colour.
     static WaitKind _want = WaitKind.None, _shownKind = WaitKind.Blocked;
     static bool _paused;
     static int _alpha, _targetAlpha, _fadeStep = 24;
@@ -202,8 +167,7 @@ static class Glow
     static int _pulseStart;
     static List<string> _heard;                    // visible waits already announced; null until the first tick
     static int _soundAt = Environment.TickCount - 60000;
-    // Toasts this overlay has shown and may still have to take back, by wait
-    // (the session key, plus ".done" for an answer).
+    // Toasts shown and not yet taken back, by WaitId.
     static readonly Dictionary<string, ShownToast> _toasts = new Dictionary<string, ShownToast>();
     static bool _toastFailing;
     static int _tipCount = -1;
@@ -213,18 +177,15 @@ static class Glow
     static string _lastError = "";
     static int _errorRepeat;
     static Mutex _mutex;                           // must outlive Main; a local is collectable
-    // Away: the workstation is locked, or there has been no input for this long.
-    // -AwayTestMs overrides it, for the tests only.
+    // Away: locked, or no input for this long (-AwayTestMs, for the tests).
     static uint _awayMs = 120000;
     static bool _locked, _away;
-    // Claude Code's own session index: names for the waiting list, and which
-    // sessions have died. Re-read every few seconds while anything is waiting.
     static Dictionary<string, ClaudeSessionInfo> _claude = new Dictionary<string, ClaudeSessionInfo>();
     static int _claudeAt;
     static bool _claudeStale = true;
-    // Quiet: no marker, pause, flag or fresh preview, so nothing can change
-    // except by a write to the state dir, which wakes the loop. The poll then
-    // only has monitors to watch.
+    // Quiet: no marker, pause, flag or fresh preview, so only a write to the
+    // state dir (which wakes the loop) can change anything. The slow poll is
+    // left watching the monitors.
     static bool _watching, _quiet;
     const int IdlePollMs = 2000;
 
@@ -256,8 +217,6 @@ static class Glow
             UpdateLayeredAlpha(Hwnd, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, 0, ref bf, ULW_ALPHA);
         }
 
-        // Swaps in a freshly drawn bitmap. One per strip at a time, so a colour
-        // change costs no memory.
         public void SetBitmap(IntPtr hbmp)
         {
             if (MemDC == IntPtr.Zero) {
@@ -274,17 +233,14 @@ static class Glow
 
         public void Raise()
         {
-            // The taskbar is WS_EX_TOPMOST too, and among topmost windows the
-            // order is by who was raised last. These strips are NOACTIVATE and
-            // never activate, so the taskbar sits above them and swallows the
-            // bottom band entirely. Re-asserting topmost puts us back on top.
+            // The taskbar is topmost too, and among topmost windows the last
+            // raised wins. NOACTIVATE strips are never raised by activation, so
+            // without this the taskbar swallows the bottom band.
             SetWindowPos(Hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
 
         public void Dispose()
         {
-            // GDI handles are not garbage collected, and a monitor hotplug
-            // rebuilds every strip.
             if (MemDC != IntPtr.Zero) {
                 SelectObject(MemDC, OldBitmap);
                 DeleteObject(HBmp);
@@ -313,19 +269,16 @@ static class Glow
         if (GlowArgs.Has(argv, "settings")) return RunSettings(_sd);
         if (GlowArgs.Has(argv, "ensure")) return Ensure(_sd);
         if (GlowArgs.Has(argv, "jump")) return GlowJump.Run(GlowArgs.Value(argv, "jump"));
-        // Tests only: toasts go to a throwaway app id, never the real
-        // ClaudeCode.Glow entry in the notification centre.
+        // Tests only: toasts go to a throwaway app id.
         string toastAppId = GlowArgs.Value(argv, "toastappid");
         if (!string.IsNullOrEmpty(toastAppId)) GlowToast.AppId = toastAppId;
 
-        // A hook's revival must not undo a deliberate stop. Every other start -
-        // login, the Start menu, the installer - is you asking for it, and does.
+        // A hook's revival must not undo a deliberate stop; any other start does.
         bool revived = GlowArgs.Has(argv, "revived");
         if (revived && GlowState.IsStopped(_sd)) return 0;
 
         bool createdNew;
-        // Namespaced by state directory: a test copy on its own directory must
-        // not be turned away because the real overlay already holds the mutex.
+        // Named per state dir, so a test copy runs beside the real overlay.
         _mutex = new Mutex(true, GlowPaths.OverlayMutexName(_sd), out createdNew);
         if (!createdNew) return 0;
         if (!revived) GlowState.ClearStopped(_sd);
@@ -363,18 +316,16 @@ static class Glow
         _owner = CreateWindowEx(0, GlowState.OwnerClass, GlowState.OwnerTitle, 0, 0, 0, 0, 0,
                                 IntPtr.Zero, IntPtr.Zero, wc.hInstance, IntPtr.Zero);
 
-        // Lock and unlock arrive as WM_WTSSESSION_CHANGE. Without them a lock
-        // still counts as away, once the idle time passes.
+        // Lock and unlock, as WM_WTSSESSION_CHANGE. Without it a lock counts as
+        // away only once the idle time passes.
         bool wts = WTSRegisterSessionNotification(_owner, 0);   // NOTIFY_FOR_THIS_SESSION
 
         SyncStrips(true);
         AllowDarkMenus();
         AddTrayIcon();
 
-        // Signalled by any change under the state dir: FILE_NAME for markers and
-        // flags coming and going and settings.ini being swapped in, SIZE and
-        // LAST_WRITE for a file rewritten in place. It lets a quiet overlay poll
-        // slowly yet still react at once.
+        // FILE_NAME: markers and flags coming and going, settings.ini swapped
+        // in. SIZE and LAST_WRITE: a file rewritten in place.
         IntPtr watch = FindFirstChangeNotification(_sd, true,
             FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE);
         _watching = watch != INVALID_HANDLE_VALUE;
@@ -414,9 +365,8 @@ static class Glow
     [MethodImpl(MethodImplOptions.NoInlining)]
     static int RunSettings(string sd) { return GlowSettings.Run(sd); }
 
-    // A clicked toast: Windows runs Glow.exe --uri "claude-glow:...". It goes to
-    // that session's window; when it can't - the session has ended, or it is the
-    // sample toast's claude-glow:settings - it opens the settings window instead.
+    // A clicked toast or any other claude-glow: link. To the session's window if
+    // it can, else (session gone, or claude-glow:settings) the settings window.
     static int OpenUri(string uri)
     {
         string key, reason;
@@ -442,11 +392,9 @@ static class Glow
         } catch (Exception ex) { LogError("settings: " + ex.Message); }
     }
 
-    // The hooks' self-heal: glow.cmd runs this on every on/done event. It must be
-    // cheap when the overlay is up, and it must not resurrect a deliberate stop.
-    // The new overlay is created through WMI so it is not a descendant of the
-    // hook, which Claude Code may clean up along with its children. Only this
-    // path loads System.Management.
+    // The hooks' self-heal, run on every on/done event: cheap when the overlay is
+    // up, and never undoing a deliberate stop. Created through WMI so the overlay
+    // is no descendant of the hook, which Claude Code may clean up with its children.
     static int Ensure(string sd)
     {
         if (GlowState.IsOverlayRunning(sd) || GlowState.IsStopped(sd)) return 0;
@@ -512,14 +460,12 @@ static class Glow
         try { return File.GetLastWriteTimeUtc(GlowPaths.Settings(_sd)); } catch { return DateTime.MinValue; }
     }
 
-    // Alpha per frame, where 16 is the ID_FADE timer period - the two are one
-    // number in two places, and only this line knows it. Change the timer alone
-    // and the fade silently stops taking FadeMs.
+    // Alpha per frame. 16 is the ID_FADE period in ms: change one, change both.
     static int FadeStep(GlowConfig c) { return Math.Max(1, (int)(255.0 / Math.Max(1.0, c.FadeMs / 16.0))); }
 
     static string Describe(GlowConfig c)
     {
-        // Each channel as blocked/answer ready.
+        // glow, sound and toast as blocked/answer ready
         return string.Format(CultureInfo.InvariantCulture,
             "blocked {0}  done {1}  intensity {2}  thickness {3}  pulse {4}  glow {5}  sound {6}  toast {7}  poll {8}ms",
             GlowConfig.Hex(c.BlockedColor), GlowConfig.Hex(c.DoneColor), c.Intensity, c.Thickness, OnOff(c.Pulse),
@@ -536,8 +482,7 @@ static class Glow
         _cfg = LoadConfig();
         Log("config  " + Describe(_cfg));
         if (_cfg.PollMs != poll) ArmPoll();
-        // Straight away, not on the every-13th-tick path: you are watching the
-        // edges while you drag the slider. The tray follows on the next tick.
+        // At once, not on the monitor cadence: you watch the edges while you drag.
         SyncStrips(true);
     }
 
@@ -574,16 +519,13 @@ static class Glow
                 monitors++;
                 int w = r.R - r.L, h = r.B - r.T;
 
-                // Scale the band by this monitor's own DPI, so it looks the same
-                // size on a high-DPI laptop panel as on the external beside it.
                 double scale = 1.0;
                 try { uint dx, dy; if (GetDpiForMonitor(hm, 0, out dx, out dy) == 0 && dx > 0) scale = dx / 96.0; } catch { }
                 int t = Math.Max(1, (int)Math.Round(_cfg.Thickness * scale));
                 t = Math.Min(t, Math.Max(1, Math.Min(w, h) / 2));
 
-                // Four thin strips, not one full-screen surface. Corners are where
-                // two strips overlap and blend brighter, which is what a real edge
-                // glow does.
+                // The corners, where two strips overlap, blend brighter, as a real
+                // edge glow does.
                 _strips.Add(MakeStrip(inst, r.L,     r.T,     w, t, 0, color));
                 _strips.Add(MakeStrip(inst, r.L,     r.B - t, w, t, 1, color));
                 _strips.Add(MakeStrip(inst, r.L,     r.T,     t, h, 2, color));
@@ -594,8 +536,7 @@ static class Glow
         byte a = (byte)DisplayAlpha();
         foreach (Strip s in _strips) { s.Push(a); s.Raise(); }
         foreach (Strip s in old) s.Dispose();
-        // A settings change rebuilds too, many times a second while a slider is
-        // dragged; only a real layout change is worth a line.
+        // Settings rebuild too, many times a second during a drag: log layouts only.
         if (moved) Log(string.Format(CultureInfo.InvariantCulture,
             "screens {0} monitor(s), {1} strips for {2}", monitors, _strips.Count, sig));
     }
@@ -657,7 +598,7 @@ static class Glow
 
     const int FromSessions = 0, FromFlag = 1, FromPreview = 2;
 
-    // Whether this kind of wait lights the edges, or makes any sound or toast.
+    // Announced: glows, sounds or toasts at all.
     static bool GlowOn(WaitKind k) { return k == WaitKind.Done ? _cfg.GlowDone : _cfg.GlowBlocked; }
     static bool Announced(WaitKind k)
     {
@@ -665,10 +606,8 @@ static class Glow
                                   : _cfg.GlowBlocked || _cfg.SoundBlocked || _cfg.ToastBlocked;
     }
 
-    // The preview (the settings window, while you adjust) beats everything, even
-    // a pause: you need to see what you are choosing. Then a pause, then the
-    // manual flag, then the sessions themselves - only the kinds whose glow is
-    // on - where blocked beats answer ready.
+    // Precedence: the settings window's preview (even over a pause), a pause,
+    // the manual flag, then the sessions whose kind glows, blocked first.
     static WaitKind Wanted(List<WaitingSession> list, bool paused, DateTime now, out int source)
     {
         source = FromPreview;
@@ -706,10 +645,9 @@ static class Glow
         SetTimer(_owner, ID_FADE, 16, IntPtr.Zero);
     }
 
-    // The log is meant to be attached to bug reports, and Claude's session names
-    // are often written from your prompts. So the log names the project folder
-    // (or the key's first 8 characters) and never the session name; the name
-    // itself shows only in the window and the tray, which only you see.
+    // The log goes into bug reports and session names come from your prompts,
+    // so it names the project folder (or the key's first 8 chars), never the
+    // session; the name shows only in the window and the tray.
     static string LogName(WaitingSession s)
     {
         string p = (s.Project ?? "").TrimEnd('\\', '/');
@@ -759,9 +697,8 @@ static class Glow
     }
 
     // ------------------------------------------------------------- pulse
-    // A slow breath while blocked, so "needs you" reads by motion as well as
-    // colour. Answer ready stays steady: it only shows for a few seconds. The
-    // ~30fps timer exists only while breathing; idle cost is unchanged.
+    // Blocked breathes; answer ready, which lasts seconds, holds steady. The
+    // ~30 fps timer runs only while breathing.
     static void UpdatePulse()
     {
         bool want = _want == WaitKind.Blocked && _cfg.Pulse && _targetAlpha == 255
@@ -815,9 +752,9 @@ static class Glow
     }
 
     // ------------------------------------------------------------ alerts
-    // Sound and toasts: once per wait, when it crosses the grace, whether or not
-    // that kind glows. A session that stops waiting and starts again is a new
-    // wait. Nothing for the flag or the preview, and nothing while paused.
+    // Sound and toasts: once per wait, as it crosses the grace, whether or not
+    // that kind glows. Waiting again is a new wait. Never for the flag or the
+    // preview, nor while paused.
     static string WaitId(WaitingSession s) { return s.Kind == WaitKind.Done ? s.Key + ".done" : s.Key; }
 
     static void Alerts(List<WaitingSession> list, bool paused, DateTime now)
@@ -856,16 +793,14 @@ static class Glow
         int t = Environment.TickCount;
         if (unchecked(t - _soundAt) < 2000) return;
         _soundAt = t;
-        // Presentation mode, a full-screen app, quiet hours: the glow still
-        // shows, the sound holds.
+        // Presentation mode, a full-screen app, quiet hours: no sound.
         if (GlowState.DoNotDisturb()) { Log("sound   skipped (do not disturb)"); return; }
         PlaySound("Notification.Default", IntPtr.Zero, SND_ALIAS | SND_ASYNC);
         Log("sound   " + KindName(loud));
     }
 
-    // One toast per wait, by project folder - never the session name, since
-    // toasts can show on the lock screen. Windows itself holds them back for Do
-    // Not Disturb and keeps them in the notification centre, so no check here.
+    // Named by project folder, never the session: toasts show on the lock
+    // screen. Windows applies Do Not Disturb to toasts itself.
     static void Toast(WaitingSession s, DateTime now)
     {
         if (!(s.Kind == WaitKind.Done ? _cfg.ToastDone : _cfg.ToastBlocked)) return;
@@ -883,11 +818,6 @@ static class Glow
         Log("toast   " + KindName(s.Kind) + " " + folder);
     }
 
-    // Showing or taking back a toast maps a dozen Windows DLLs: ~10 MB of
-    // working set, nearly all shared image pages, used for that moment only
-    // (private memory grows ~2 MB). Hand them back rather than carry them until
-    // the next toast; anything the overlay still uses faults straight back in.
-
     static void Track(WaitingSession s, string folder, DateTime now)
     {
         ShownToast t = new ShownToast();
@@ -895,10 +825,9 @@ static class Glow
         _toasts[WaitId(s)] = t;
     }
 
-    // A blocked toast goes as soon as its block does: answered, dismissed or
-    // swept dead. An answer's toast outlives its few-second marker - people who
-    // use toasts instead of the glow find it in the notification centre - and
-    // goes once that session waits again. Windows expires it after 12 h anyway.
+    // A blocked toast goes with its block. An answer's toast outlives its
+    // few-second marker, to be found in the notification centre, and goes when
+    // that session waits again, or after the 12 h Windows keeps it anyway.
     static void ClearToasts(List<WaitingSession> list, List<WaitingSession> fresh, DateTime now)
     {
         if (_toasts.Count == 0) return;
@@ -929,9 +858,8 @@ static class Glow
     }
 
     // ---------------------------------------------------------- presence
-    // A finished turn glows for a few seconds, and if you are not there to see
-    // it, it is gone. So while you are away its marker is kept, and when you come
-    // back every one kept is re-dated to glow once more. Blocks never expire.
+    // While you are away, spent finished turns are kept, and on your return
+    // re-dated to glow once more. Blocks never expire, so need nothing.
     static void Presence(DateTime now)
     {
         LASTINPUTINFO li = new LASTINPUTINFO();
@@ -946,11 +874,9 @@ static class Glow
     }
 
     // ---------------------------------------------------------- sessions
-    // While anything waits, re-reads Claude Code's session index every ~5 s -
-    // at once when something starts waiting - and drops blocks whose session was
-    // killed outright, so never ran SessionEnd. Not every tick: it reads a few
-    // small files and opens a process handle per block. True when it re-read,
-    // so the caller lists again with the fresh names.
+    // While anything waits: re-reads Claude Code's session index every ~5 s (at
+    // once when waiting starts) and drops blocks whose session was killed without
+    // SessionEnd. True when it re-read, so the caller lists again for the names.
     static bool CheckSessions(List<WaitingSession> list)
     {
         if (list.Count == 0) { _claudeStale = true; return false; }
@@ -971,18 +897,15 @@ static class Glow
     {
         try {
             ReloadIfChanged();
-            // Monitors are hotplugged about once a day, not seven times a second.
+            // Monitors: every 13th tick (~2 s), every tick while quiet.
             if (_quiet || (_tick % 13) == 0) SyncStrips(false);
-            // Anything that raises itself topmost later - the taskbar
-            // reappearing, another overlay - would otherwise cover the bands
-            // until the next on/off cycle.
+            // Anything raised topmost since (the taskbar reappearing, another
+            // overlay) would cover the bands until the next on/off.
             if (_want != WaitKind.None && (_tick % 13) == 6) { foreach (Strip st in _strips) st.Raise(); }
             _tick++;
 
-            // Nothing here clears a session. Which app is frontmost says nothing
-            // about which session you looked at - four Claude tabs in one editor
-            // are one process - so a glow can only be cleared by that session
-            // getting a prompt, or by you dismissing it.
+            // Focus never clears a wait: four chat tabs are one editor process, so
+            // only the session's next prompt, or a dismiss, does.
             DateTime now = DateTime.UtcNow;
             Presence(now);
             int spent;
@@ -1049,8 +972,7 @@ static class Glow
         return k;
     }
 
-    // Orange ring while running, a dot in the middle in the waiting kind's
-    // colour while someone waits, grey while paused.
+    // Ring: orange while running, grey while paused; a dot of the waiting kind.
     static void UpdateTray(List<WaitingSession> list, bool paused)
     {
         if (!_trayAdded) return;
@@ -1069,8 +991,7 @@ static class Glow
         using (Bitmap b = Ring(IconSize(), ring, dot)) return b.GetHicon();
     }
 
-    // The app's mark, drawn for the size it is shown at rather than scaled: the
-    // ring a sixth of its width thick, as the window's, and the dot a third.
+    // Drawn at the size shown, not scaled: ring 1/6 of the width thick, dot 1/3.
     static Bitmap Ring(int px, Color ring, Color dot)
     {
         Bitmap b = new Bitmap(px, px, PixelFormat.Format32bppArgb);
@@ -1178,13 +1099,11 @@ static class Glow
         try {
             string status = until != null ? "Paused until " + until.Value.ToLocalTime().ToString("HH:mm", ic) : "Running";
             using (Bitmap ring = Ring(px, until != null ? Grey : Brand, urgent == WaitKind.None ? Color.Empty : ColorFor(urgent)))
-                // Clickable (it opens Settings): a disabled item is drawn greyed
-                // and its ring faded, which made the menu's first line its dullest.
+                // Enabled (it opens Settings): disabled, Windows greys the ring too.
                 Item(menu, CMD_SETTINGS, MF_STRING, "Claude Code Glow \u00B7 " + status + " \u00B7 " + list.Count.ToString(ic) + " waiting",
                      ring.GetHbitmap(Color.FromArgb(0)), bitmaps);
             AppendMenu(menu, MF_SEPARATOR, 0, null);
-            // One row per waiting session, the age right-aligned after the tab.
-            // Clicking one goes to that session's window.
+            // The tab right-aligns the age.
             _menuKeys.Clear();
             _menuLogNames.Clear();
             if (list.Count > 0) {
@@ -1236,8 +1155,7 @@ static class Glow
     }
 
     // Windows 11's icon font, else Windows 10's; null leaves the items bare.
-    // Its glyphs fill their em square edge to edge, so seven eighths of the slot
-    // gives them the margin the mockup's 14 px icons beside 14 px text have.
+    // Its glyphs fill the em square, so 7/8 of the slot leaves them a margin.
     static Font IconFont(int px)
     {
         foreach (string name in new string[] { "Segoe Fluent Icons", "Segoe MDL2 Assets" }) {
@@ -1310,16 +1228,13 @@ static class Glow
                 try { if (File.Exists(_logPath)) Process.Start("notepad.exe", "\"" + _logPath + "\""); } catch { }
                 break;
             case CMD_EXIT:
-                // Tray Exit and the window's Stop both land here. Either is you
-                // turning it off on purpose, so the hooks must not revive it.
+                // Tray Exit or the window's Stop: on purpose, so hooks must not revive it.
                 GlowState.MarkStopped(_sd);
                 Log("exit    stopped on purpose (tray Exit or Stop)");
                 PostQuitMessage(0);
                 break;
             default:
                 if (id >= CMD_ROW && id - CMD_ROW < _menuKeys.Count) {
-                    // A row is a way back to that session: its window comes to the
-                    // front. Dismissing one at a time lives in the settings window.
                     int row = (int)(id - CMD_ROW);
                     string reason;
                     if (GlowJump.Jump(_menuKeys[row], out reason)) Log("jump    " + _menuLogNames[row] + " (" + reason + ")");
@@ -1344,8 +1259,7 @@ static class Glow
                 break;
             case WM_TRAY:
                 uint ev = (uint)l.ToInt64();
-                // Left-click is the quick "yes, I have seen all of it" gesture;
-                // right-click opens the menu.
+                // Left-click: "seen it all". Right-click: the menu.
                 if (ev == WM_LBUTTONUP) { Log("tray    dismissed by click"); GlowState.DismissAll(_sd); return IntPtr.Zero; }
                 if (ev == WM_RBUTTONUP) { ShowMenu(); return IntPtr.Zero; }
                 break;
@@ -1362,10 +1276,7 @@ static class Glow
                 _trayState = "";                 // and redraw the tray ring, in case the DPI moved
                 return IntPtr.Zero;
             case WM_DESTROY:
-                // Only the owner window ending means the app is ending. Every
-                // strip is destroyed and rebuilt on each monitor layout change,
-                // and quitting on those took the overlay down silently every
-                // time a display was plugged, unplugged or slept.
+                // Only the owner's: every monitor change destroys and rebuilds the strips.
                 if (h == _owner) PostQuitMessage(0);
                 return IntPtr.Zero;
         }
@@ -1384,8 +1295,7 @@ static class Glow
 
     static void LogError(string message)
     {
-        // A broken tick repeats several times a second. Collapse repeats or the
-        // log becomes the bug.
+        // A broken tick repeats several times a second: collapse the repeats.
         if (message == _lastError) { _errorRepeat++; return; }
         if (_errorRepeat > 0)
             Log(string.Format(CultureInfo.InvariantCulture, "        ...previous error repeated {0} more times", _errorRepeat));

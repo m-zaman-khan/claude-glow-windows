@@ -1,9 +1,6 @@
-//  GlowShared.cs - the contract between the overlay (Glow.cs) and the settings
-//  window (GlowSettings.cs): where state lives, what each file in it means, and
-//  how one process finds the other. All three sources compile into one Glow.exe.
-//
-//  Everything here is plain files and named kernel objects, because the two
-//  sides are separate processes that may each be running or not.
+//  GlowShared.cs - what the overlay and the settings window share: settings,
+//  the state dir's files, Claude Code's session index, and how one process finds
+//  the other. Plain files and named kernel objects: either may be running or not.
 
 using System;
 using System.Collections.Generic;
@@ -51,8 +48,6 @@ public sealed class GlowConfig
     public bool Pulse         = true;
     public bool SoundBlocked  = false;
     public bool SoundDone     = false;
-    // Each kind of wait, each channel. Glow on for both and toasts off is what
-    // every earlier version did, so a settings.ini without these keys changes nothing.
     public bool GlowBlocked   = true;
     public bool GlowDone      = true;
     public bool ToastBlocked  = false;
@@ -66,8 +61,8 @@ public sealed class GlowConfig
     // Switches that take no value. ApplyArgs must not swallow the token after them.
     static readonly string[] Flags = { "settings", "ensure", "revived" };
 
-    // One key/value. A bad value keeps the default and says nothing: a typo in a
-    // hand-edited file must not stop the overlay starting.
+    // A bad value keeps the default, silently: a typo in a hand-edited file must
+    // not stop the overlay starting.
     public bool Apply(string key, string value)
     {
         if (key == null || value == null) return false;
@@ -79,8 +74,7 @@ public sealed class GlowConfig
                 case "blockedcolor": BlockedColor = ParseColor(v); return true;
                 case "donecolor":    DoneColor = ParseColor(v); return true;
                 case "intensity": {
-                    // "NaN" parses, and slips past a clamp: Max/Min pass it straight
-                    // through, and an invisible glow is the worst failure there is.
+                    // NaN parses, and Math.Max/Min pass it straight through.
                     double d = double.Parse(v, NumberStyles.Float, ic);
                     if (double.IsNaN(d) || double.IsInfinity(d)) return false;
                     Intensity = Math.Max(0.0, Math.Min(1.0, d));
@@ -104,7 +98,6 @@ public sealed class GlowConfig
         return false;
     }
 
-    // "-Key value" pairs from the command line, on top of whatever is loaded.
     public void ApplyArgs(string[] args)
     {
         if (args == null) return;
@@ -117,7 +110,6 @@ public sealed class GlowConfig
         }
     }
 
-    // Defaults, then the file if there is one.
     public static GlowConfig Load(string path)
     {
         GlowConfig c = new GlowConfig();
@@ -133,8 +125,7 @@ public sealed class GlowConfig
         return c;
     }
 
-    // Written beside the target and swapped in, so the overlay - which re-reads the
-    // file whenever its timestamp moves - never sees half of it.
+    // Written beside the target and swapped in, so a reader never sees half of it.
     public void Save(string path)
     {
         CultureInfo ic = CultureInfo.InvariantCulture;
@@ -166,7 +157,7 @@ public sealed class GlowConfig
                 if (File.Exists(path)) File.Replace(tmp, path, null); else File.Move(tmp, path);
                 return;
             } catch (IOException) {
-                // The overlay may be reading it this very millisecond.
+                // The overlay may be reading it.
                 if (attempt >= 5) throw;
                 Thread.Sleep(20);
             }
@@ -206,12 +197,10 @@ public static class GlowPaths
         try { return Path.GetFullPath(p).TrimEnd('\\', '/'); } catch { return p.TrimEnd('\\', '/'); }
     }
 
-    // A -StateDir that names the default directory IS the default - however it is
-    // spelled - so the overlay started at login and the one a hook revives with
-    // -StateDir "%root%." are the same instance.
-    // A path that isn't one (a quote in it would inject arguments into every
-    // process started with it) or a network path (touching it hands the host this
-    // account's NTLM hash) is the default too.
+    // The default dir however spelled (hooks pass "%root%."), so the login overlay
+    // and a revived one are the same instance. So are an invalid path (a quote
+    // would inject arguments into the processes started with it) and a network
+    // path (touching it hands the host this account's NTLM hash).
     public static string Resolve(string arg)
     {
         if (string.IsNullOrEmpty(arg) || arg.Trim().Length == 0) return DefaultStateDir;
@@ -237,8 +226,7 @@ public static class GlowPaths
     public static string OverlayMutexName(string sd)  { return "Local\\ClaudeCodeGlow" + Suffix(sd); }
     public static string SettingsMutexName(string sd) { return "Local\\ClaudeCodeGlowSettings" + Suffix(sd); }
 
-    // Non-default directories (the tests') get their own instance. FNV-1a, not
-    // string.GetHashCode, which .NET Core randomises per process.
+    // FNV-1a, not string.GetHashCode, which .NET Core randomises per process.
     static string Suffix(string sd)
     {
         if (IsDefault(sd)) return "";
@@ -257,8 +245,8 @@ public sealed class WaitingSession
     public WaitKind Kind;
     public string Project;    // first line of the marker (CLAUDE_PROJECT_DIR), may be ""
     public string Name;       // Claude's session name, else the project's folder name, else the key's first 8 chars
-    public TimeSpan Age;      // how long it has been waiting
-    public bool Visible;      // waited out the grace, so it is worth lighting the screen
+    public TimeSpan Age;
+    public bool Visible;      // waited out the grace
 }
 
 public static class GlowState
@@ -273,16 +261,15 @@ public static class GlowState
     [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
 
     // ------------------------------------------------------------ sessions
-    // Every blocked marker, and every finished one still inside grace + TTL.
-    // Blocked first, then longest waiting first. Reads Claude Code's session
-    // index for the names, once, and only when something is waiting.
+    // Every blocked marker, and every finished one still inside grace + TTL:
+    // blocked first, then longest waiting. Loads Claude Code's session index for
+    // the names only when something is waiting.
     public static List<WaitingSession> ListSessions(string sd, GlowConfig cfg, DateTime utcNow)
     {
         return ListSessions(sd, cfg, utcNow, null);
     }
 
-    // The same, naming sessions from an index the caller already holds. The
-    // overlay polls every 150 ms and refreshes its index every few seconds.
+    // Naming sessions from an index the caller already holds.
     public static List<WaitingSession> ListSessions(string sd, GlowConfig cfg, DateTime utcNow, Dictionary<string, ClaudeSessionInfo> claude)
     {
         int spent;
@@ -299,9 +286,8 @@ public static class GlowState
         lock (ProjectsLock) {
             Dictionary<string, Marker> seen = new Dictionary<string, Marker>(StringComparer.OrdinalIgnoreCase);
             foreach (FileInfo fi in files) {
-                // From the listing itself. A separate stat of a marker deleted since
-                // reads 1601, which made it a long-waiting block for one tick: a
-                // flash of glow, and a sound or toast for a wait already over.
+                // The time from the listing itself: a separate stat of a marker
+                // deleted meanwhile reads 1601, a block waiting for centuries.
                 string f = fi.FullName;
                 TimeSpan age = utcNow - fi.LastWriteTimeUtc;
                 if (age < TimeSpan.Zero) age = TimeSpan.Zero;
@@ -334,8 +320,7 @@ public static class GlowState
         return list;
     }
 
-    // Finished turns nobody came back for. Without this an idle tab keeps the
-    // directory non-empty forever. Returns how many were deleted.
+    // Deletes spent finished turns; returns how many.
     public static int SweepSpent(string sd, GlowConfig cfg, DateTime utcNow)
     {
         int n = 0;
@@ -352,10 +337,8 @@ public static class GlowState
         return n;
     }
 
-    // You were away - locked, or no input for a while - so finished turns that
-    // glowed meanwhile went unseen. Re-dates each spent one to now minus the
-    // grace, so it glows for one TTL and then expires as normal. Blocked markers
-    // never expire, so they need nothing. Returns how many.
+    // Back from away: re-dates each spent finished turn to now minus the grace,
+    // so it glows for one more TTL and then expires as normal. Returns how many.
     public static int ReshowSpent(string sd, GlowConfig cfg, DateTime utcNow)
     {
         int n = 0;
@@ -372,12 +355,10 @@ public static class GlowState
         return n;
     }
 
-    // Blocks held by sessions that were killed outright, so no SessionEnd ran:
-    // their Claude Code process is gone. Only known-dead sessions; one with no
-    // session file (WSL, an older version, the desktop app) is kept. Finished
-    // turns are left to expire by themselves - with claude -p the process ends
-    // the instant the turn does, and that answer must still show. Returns the
-    // ones it deleted.
+    // Deletes blocks whose session was killed outright, so no SessionEnd ran.
+    // Only known-dead ones: a session with no session file (WSL, the desktop app)
+    // is kept. Finished turns expire by themselves: with claude -p the process
+    // ends the instant the turn does, and that answer must still show.
     public static List<WaitingSession> SweepDead(List<WaitingSession> list, Dictionary<string, ClaudeSessionInfo> claude)
     {
         List<WaitingSession> swept = new List<WaitingSession>();
@@ -401,8 +382,6 @@ public static class GlowState
         TryDelete(Path.Combine(GlowPaths.Sessions(sd), key + ".done"));
     }
 
-    // Everything at once, including markers left by sessions that died before
-    // their SessionEnd hook could run.
     public static void DismissAll(string sd)
     {
         TryDelete(GlowPaths.Flag(sd));
@@ -440,7 +419,6 @@ public static class GlowState
     }
 
     // glow.sh writes UTF-8; glow.cmd's echo writes the console's OEM code page.
-    // Try strict UTF-8 first and fall back. Display only, so best effort.
     static string ReadFirstLine(string path)
     {
         try {
@@ -453,8 +431,8 @@ public static class GlowState
         } catch { return ""; }
     }
 
-    // Opened sharing everything, so a writer - a hook, or Claude Code replacing
-    // its own session file - is never refused because we were mid-read.
+    // Shares everything, so a writer (a hook, Claude Code replacing its session
+    // file) is never refused because we were mid-read.
     internal static byte[] ReadShared(string path, int max)
     {
         using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) {
@@ -467,11 +445,9 @@ public static class GlowState
     }
 
     // ---------------------------------------------------------------- sound
-    // SHQueryUserNotificationState: 5 is QUNS_ACCEPTS_NOTIFICATIONS. Anything
-    // else - presentation mode, a full-screen app, quiet hours, a locked screen -
-    // holds the sound. How Windows 11's Do Not Disturb maps onto this is best
-    // effort. A failed call reads as accepting: a broken shell must not mute a
-    // sound you asked for.
+    // 5 is QUNS_ACCEPTS_NOTIFICATIONS; anything else (presentation mode, a
+    // full-screen app, quiet hours, a locked screen) holds the sound. A failed
+    // call reads as accepting: a broken shell must not mute a sound you asked for.
     [DllImport("shell32.dll")] static extern int SHQueryUserNotificationState(out int state);
 
     public static bool DoNotDisturb()
@@ -503,15 +479,14 @@ public static class GlowState
     public static void Resume(string sd) { TryDelete(GlowPaths.Paused(sd)); }
 
     // -------------------------------------------------------------- stopped
-    // "You turned it off on purpose": hooks must not revive it until something
-    // starts it normally again.
+    // Stopped on purpose: hooks must not revive it until a normal start.
     public static bool IsStopped(string sd)  { return System.IO.File.Exists(GlowPaths.Stopped(sd)); }
     public static void MarkStopped(string sd) { try { System.IO.File.WriteAllText(GlowPaths.Stopped(sd), ""); } catch { } }
     public static void ClearStopped(string sd) { TryDelete(GlowPaths.Stopped(sd)); }
 
     // ------------------------------------------------------ preview and flag
-    // The settings window touches the preview on every change. It is honoured
-    // only while fresh, so a crashed window cannot leave the screen lit.
+    // Honoured only while fresh, so a crashed settings window can't leave the
+    // screen lit.
     public static void TouchPreview(string sd, WaitKind kind)
     {
         System.IO.File.WriteAllText(GlowPaths.Preview(sd), kind == WaitKind.Done ? "done" : "blocked");
@@ -526,7 +501,7 @@ public static class GlowState
         } catch { return WaitKind.None; }
     }
 
-    // The manual test flag. Empty (the original format) means blocked.
+    // The manual test flag. Empty means blocked.
     public static WaitKind ReadFlag(string sd)
     {
         try {
@@ -560,8 +535,7 @@ public static class GlowState
         } catch { return 0; }
     }
 
-    // The overlay's hidden owner window - the one belonging to this state dir's
-    // pid, since test overlays share the class and title.
+    // By this state dir's pid: test overlays share the class and title.
     public static IntPtr FindOwnerWindow(string sd)
     {
         int pid = ReadPid(sd);
@@ -575,7 +549,7 @@ public static class GlowState
         return IntPtr.Zero;
     }
 
-    // Asks the overlay to exit the same way its tray Exit does, so it logs it.
+    // The same command as the tray's Exit, so the overlay logs it.
     public static bool RequestOverlayExit(string sd)
     {
         IntPtr h = FindOwnerWindow(sd);
@@ -587,9 +561,8 @@ public static class GlowState
         try {
             ProcessStartInfo psi = new ProcessStartInfo(exePath);
             if (!GlowPaths.IsDefault(sd)) psi.Arguments = "-StateDir \"" + sd.TrimEnd('\\') + "\"";
-            // Through the shell, so the overlay inherits no handles. Started from
-            // anything that holds a pipe (a hook does), a long-lived child that
-            // inherited it would keep that pipe open for its whole life.
+            // Through the shell, so the overlay inherits no handles: a pipe held
+            // by the starter (a hook's) would stay open for the overlay's life.
             psi.UseShellExecute = true;
             psi.WorkingDirectory = Path.GetDirectoryName(exePath);
             Process.Start(psi);
@@ -600,9 +573,8 @@ public static class GlowState
     static void TryDelete(string path) { try { System.IO.File.Delete(path); } catch { } }
 }
 
-// One record from Claude Code's session registry, <configdir>\sessions\<pid>.json.
-// The format is undocumented, so this reads only the few fields it needs, and
-// anything it cannot read counts as unknown.
+// One record of <configdir>\sessions\<pid>.json. The format is undocumented, so
+// only the fields needed are read, and anything unreadable counts as unknown.
 public sealed class ClaudeSessionInfo
 {
     public string SessionId;
@@ -629,8 +601,7 @@ public static class ClaudeSessions
     static readonly Regex CwdRx       = new Regex("\"cwd\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"");
     static readonly Regex EntryRx     = new Regex("\"entrypoint\"\\s*:\\s*\"([^\"]*)\"");
 
-    // Every session in every config dir, keyed by session id - which is what the
-    // hooks name their markers after.
+    // Every session in every config dir, by session id (the markers' key).
     public static Dictionary<string, ClaudeSessionInfo> Load() { return Load(GlowHealth.ConfigDirs()); }
 
     public static Dictionary<string, ClaudeSessionInfo> Load(IEnumerable<string> configDirs)
@@ -678,8 +649,6 @@ public static class ClaudeSessions
             && ps > 116444736000000000L && ps < DateTime.UtcNow.AddDays(1).ToFileTimeUtc()) s.ProcStart = ps;
         m = NameRx.Match(json);
         if (m.Success) { try { s.Name = Regex.Unescape(m.Groups[1].Value).Trim(); } catch { s.Name = m.Groups[1].Value; } }
-        // The window jump uses these: where the session runs, and its folder to
-        // pick the right editor window by title.
         m = CwdRx.Match(json);
         if (m.Success) { try { s.Cwd = Regex.Unescape(m.Groups[1].Value); } catch { s.Cwd = m.Groups[1].Value; } }
         m = EntryRx.Match(json);
@@ -706,13 +675,11 @@ public static class ClaudeSessions
     }
 }
 
-// What the settings window's health line reports: which Claude config folders
-// carry the hooks, and when a hook last ran.
+// For the settings window's health line.
 public static class GlowHealth
 {
-    // The same folders the installer wires (Get-GlowSettingsPath): .claude,
-    // CLAUDE_CONFIG_DIR if set, and each .claude-* holding a settings.json. Read
-    // from the environment, as Claude Code does, so a test can point it elsewhere.
+    // The folders the installer wires (Get-GlowSettingsPath): .claude,
+    // CLAUDE_CONFIG_DIR, and each .claude-* holding a settings.json.
     public static List<string> ConfigDirs()
     {
         return ConfigDirs(Environment.GetEnvironmentVariable("USERPROFILE"), Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR"));
@@ -752,7 +719,7 @@ public static class GlowHealth
         } catch { return false; }
     }
 
-    // When a hook last ran: glow.cmd and glow.sh touch "heartbeat" on every action.
+    // Every hook action touches "heartbeat".
     public static DateTime? LastSignal(string sd)
     {
         try {

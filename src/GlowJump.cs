@@ -1,13 +1,6 @@
-//  GlowJump.cs - bring a waiting session's window to the front.
-//
-//  Claude Code keeps <configdir>\sessions\<pid>.json for every running session,
-//  mapping the session id our markers are keyed on to its process. From that
-//  process: a CLI session's console - the classic console window, or the
-//  Windows Terminal window that owns its pseudo console. Anything else, by
-//  walking up the parent processes to the first one with a window. An editor's
-//  chat tab is then selected with the extension's documented open-session link.
-//
-//  Plain Win32, so the overlay can call it without loading WinForms.
+//  GlowJump.cs - bring a session's window to the front: a CLI session's console
+//  (or the terminal that owns its pseudo console), else the first ancestor
+//  process with a window, plus the editor's open-session link for a chat tab.
 
 using System;
 using System.Collections.Generic;
@@ -17,7 +10,7 @@ using System.Text;
 
 public sealed class JumpTarget
 {
-    public IntPtr Window;   // the top-level window to bring forward
+    public IntPtr Window;
     public string Uri;      // an editor's open-session link, or null
     public string How;      // "console" or "parent <exe>", for the log
 }
@@ -64,8 +57,7 @@ public static class GlowJump
     static readonly object ConsoleLock = new object();
 
     // ------------------------------------------------------------------ find
-    // Where the session lives, without touching it. Null, with the reason, when
-    // it cannot be told.
+    // Null, with the reason, when it cannot be told.
     public static JumpTarget Find(string key, out string reason)
     {
         return Find(key, ClaudeSessions.Load(), out reason);
@@ -96,8 +88,8 @@ public static class GlowJump
             t.Window = AncestorWindow((uint)info.Pid, Leaf(info.Cwd), out exe, out unambiguous);
             if (t.Window != IntPtr.Zero) {
                 t.How = "parent " + exe;
-                // The link opens the session in whichever editor window gets it -
-                // in the wrong one, a duplicate. Only use it when there is no doubt.
+                // The link opens the session in whichever editor window takes it,
+                // a duplicate if that is the wrong one: only when unambiguous.
                 if (editor && unambiguous) t.Uri = EditorUri(exe, info.SessionId);
             }
         }
@@ -117,7 +109,6 @@ public static class GlowJump
         return true;
     }
 
-    // Glow.exe --jump <key>: exit 0 if it jumped, 1 if it could not.
     public static int Run(string key)
     {
         string reason;
@@ -129,8 +120,8 @@ public static class GlowJump
         return info.Entrypoint != null && info.Entrypoint.IndexOf("vscode", StringComparison.OrdinalIgnoreCase) >= 0;
     }
 
-    // The Claude Code extension's open-session link, in the scheme of the editor
-    // that hosts it; null for an editor we don't know the scheme of.
+    // Null for an editor whose scheme isn't known. The scheme comes from this
+    // fixed list, never from the session.
     public static string EditorUri(string exe, string sessionId)
     {
         string scheme;
@@ -145,10 +136,9 @@ public static class GlowJump
     }
 
     // --------------------------------------------------------------- console
-    // A CLI session's console window. Under Windows Terminal, GetConsoleWindow
-    // returns a hidden pseudo-console window owned by the terminal's own window,
-    // hence the root owner. Attaching shares that console for a moment, so Ctrl+C
-    // is ignored meanwhile - its default handler would end this process.
+    // Under Windows Terminal, GetConsoleWindow returns a hidden pseudo-console
+    // window owned by the terminal's own, hence the root owner. While attached,
+    // Ctrl+C is ignored: its default handler would end this process.
     static IntPtr ConsoleWindowOf(uint pid)
     {
         lock (ConsoleLock) {
@@ -168,8 +158,7 @@ public static class GlowJump
     }
 
     // ----------------------------------------------------------- parent walk
-    // Up the parent processes to the first with a window of its own. Among an
-    // editor's windows, the one whose title names the project folder.
+    // Among an editor's windows, the one whose title names the project folder.
     // ponytail: parent pids are trusted as-is; a parent that died and had its pid
     // reused could misdirect the walk. Compare creation times if that ever bites.
     static IntPtr AncestorWindow(uint pid, string folder, out string exe, out bool unambiguous)
@@ -206,7 +195,7 @@ public static class GlowJump
         return wins[0];   // EnumWindows walks the z-order top down
     }
 
-    // Visible, unowned, titled top-level windows of one process, topmost first.
+    // Visible, unowned, titled top-level windows of one process, in z-order.
     static List<IntPtr> WindowsOf(uint pid)
     {
         List<IntPtr> list = new List<IntPtr>();
@@ -237,9 +226,8 @@ public static class GlowJump
     }
 
     // ---------------------------------------------------------------- raise
-    // Restores it if minimised and brings it forward. The click that asked for
-    // this gives the clicked process the right to; from anywhere else (the
-    // --jump flag) borrow the foreground thread's input state for the one call.
+    // A click gives the clicked process the right to take the foreground; from
+    // anywhere else (--jump) borrow the foreground thread's input for the call.
     public static void Raise(IntPtr h)
     {
         if (IsIconic(h)) ShowWindow(h, SW_RESTORE);

@@ -1,15 +1,7 @@
-//  GlowToast.cs - Windows toast notifications for waiting sessions.
-//
-//  Real toasts, drawn by Windows: they follow Do Not Disturb, land in the
-//  notification centre, and Windows frosts them itself when Transparency
-//  effects are on. The app id is registered under HKCU by the installer - no
-//  Start-menu shortcut needed, verified on Windows 11 - and a click comes back
-//  through the claude-glow: protocol, so a toast still works after the overlay
-//  has restarted.
-//
-//  Every WinRT type sits behind a NoInlining method, so the runtime for them
-//  loads only when a toast is actually shown or removed. The overlay pays
-//  nothing for this while toasts are off.
+//  GlowToast.cs - Windows toasts for waiting sessions. The app id is registered
+//  under HKCU (no Start-menu shortcut needed); a click comes back as a
+//  claude-glow: link. WinRT types sit behind NoInlining methods, so WinRT loads
+//  only when a toast is shown or removed.
 
 using System;
 using System.IO;
@@ -24,8 +16,7 @@ public static class GlowToast
     public const string Scheme = "claude-glow";
     public const string SettingsUri = "claude-glow:settings";
 
-    // Tests point this at a throwaway id, so they never touch the real entry
-    // in the user's notification centre.
+    // Tests point this at a throwaway id.
     public static string AppId = DefaultAppId;
 
     // ------------------------------------------------------------------ uris
@@ -68,8 +59,8 @@ public static class GlowToast
         return true;
     }
 
-    // Windows caps a toast tag at 64 characters. Session ids fit; the longer
-    // fallback keys (built from a project path) are hashed down.
+    // Windows caps a toast tag at 64 characters; longer fallback keys (built
+    // from a project path) are hashed down.
     public static string Tag(string key)
     {
         key = key ?? "";
@@ -82,9 +73,7 @@ public static class GlowToast
     public static string Group(WaitKind kind) { return kind == WaitKind.Done ? "done" : "blocked"; }
 
     // ------------------------------------------------------------------- xml
-    // The toast's XML. Pure, so the tests can check it without showing anything.
-    // folder is the project folder, never Claude's session name: toasts can show
-    // on the lock screen, the same reason the log never names sessions.
+    // folder, never Claude's session name: toasts can show on the lock screen.
     public static string BuildXml(WaitKind kind, string folder, string key, string iconPath)
     {
         string who = string.IsNullOrEmpty(folder) ? "A session" : folder;
@@ -102,7 +91,7 @@ public static class GlowToast
         sb.Append("<action content=\"Go to session\" activationType=\"protocol\" arguments=\"").Append(Esc(launch)).Append("\"/>");
         sb.Append("<action content=\"Dismiss\" activationType=\"system\" arguments=\"dismiss\"/>");
         sb.Append("</actions>");
-        // Silent: sound belongs to the Sound channel, so it is never doubled.
+        // Silent: sound is its own channel.
         sb.Append("<audio silent=\"true\"/>");
         sb.Append("</toast>");
         return sb.ToString();
@@ -134,8 +123,7 @@ public static class GlowToast
     }
 
     // ----------------------------------------------------------------- show
-    // One toast per wait: tag = session key, group = kind. False, with the
-    // reason, when Windows won't show it.
+    // Tag = session key, group = kind. False, with the reason, when Windows won't.
     public static bool Show(WaitKind kind, string folder, string key, string iconPath, out string error)
     {
         try { return ShowCore(BuildXml(kind, folder, key, iconPath), Tag(key), Group(kind), kind == WaitKind.Done, out error); }
@@ -162,8 +150,6 @@ public static class GlowToast
         ToastNotification t = new ToastNotification(doc);
         t.Tag = tag;
         t.Group = group;
-        // An answer that arrived while you were away waits in the notification
-        // centre for you, but not forever.
         if (expires) t.ExpirationTime = DateTimeOffset.Now.AddHours(12);
         notifier.Show(t);
         error = null;
@@ -171,8 +157,7 @@ public static class GlowToast
     }
 
     // --------------------------------------------------------------- remove
-    // Takes a wait's toast out of the notification centre once it no longer
-    // applies. Quiet if it was never shown or has already gone.
+    // Quiet if it was never shown or has already gone.
     public static void Remove(WaitKind kind, string key)
     {
         try { RemoveCore(Tag(key), Group(kind)); } catch { }
@@ -185,7 +170,7 @@ public static class GlowToast
     }
 
     // ------------------------------------------------------------- status
-    // Null when toasts can be shown; otherwise why not, for the window to say.
+    // Null when toasts can be shown; otherwise why not.
     public static string Unavailable()
     {
         try { return UnavailableCore(); }
@@ -199,9 +184,8 @@ public static class GlowToast
         return s == NotificationSetting.Enabled ? null : "Windows notifications are off for Claude Code Glow (" + s + ")";
     }
 
-    // Windows creates an app's notification setting on its first toast, so for an
-    // app that has never shown one, reading it fails with "element not found".
-    // That means "not decided yet", not "off" - let the first toast through.
+    // Windows creates an app's setting on its first toast, so until then reading
+    // it fails with "element not found": not decided yet, so let the toast through.
     [MethodImpl(MethodImplOptions.NoInlining)]
     static NotificationSetting SettingOf(ToastNotifier notifier)
     {
@@ -209,8 +193,7 @@ public static class GlowToast
         catch (Exception) { return NotificationSetting.Enabled; }
     }
 
-    // How many toasts with this session's tag are in the notification centre;
-    // -1 if it can't be read. For the tests.
+    // For the tests; -1 if the history can't be read.
     public static int CountInHistory(string key)
     {
         try { return CountCore(Tag(key)); } catch { return -1; }
