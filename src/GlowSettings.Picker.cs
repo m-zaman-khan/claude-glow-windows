@@ -164,7 +164,7 @@ internal static partial class GlowSettings
         protected override bool ProcessDialogKey(Keys keyData)
         {
             if (PickActive && keyData == Keys.Escape) { ClosePicker(false); return true; }
-            if (confirmingReset && keyData == Keys.Escape) { CancelReset(); return true; }
+            if (confirmQuestion != null && keyData == Keys.Escape) { CancelConfirm(); return true; }
             return base.ProcessDialogKey(keyData);
         }
 

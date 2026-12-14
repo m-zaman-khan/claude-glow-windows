@@ -219,6 +219,8 @@ public static class GlowPaths
     public static string Stopped(string sd)  { return Path.Combine(sd, "stopped"); }
     // The install.ps1 that set this state dir up; Fix it re-runs its hook wiring.
     public static string Installer(string sd) { return Path.Combine(sd, "installer"); }
+    // The uninstaller the installer keeps beside Glow.exe.
+    public static string Uninstaller(string sd) { return Path.Combine(sd, "uninstall.ps1"); }
     public static string Paused(string sd)   { return Path.Combine(sd, "paused"); }
     public static string Preview(string sd)  { return Path.Combine(sd, "preview"); }
     public static string Flag(string sd)     { return Path.Combine(sd, "glow"); }

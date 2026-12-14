@@ -406,28 +406,61 @@ internal static partial class GlowSettings
             try {
                 N.AppendMenu(menu, 0, (IntPtr)1, "Open the log file");
                 N.AppendMenu(menu, 0, (IntPtr)2, "Reset to defaults\u2026");
+                N.AppendMenu(menu, 0x0800 /* MF_SEPARATOR */, IntPtr.Zero, null);
+                N.AppendMenu(menu, 0, (IntPtr)3, "Uninstall Claude Code Glow\u2026");
                 N.DarkMenus();
                 Point at = moreBtn.PointToScreen(new Point(moreBtn.Width - Px(3 * S), Px(3 * S)));
                 int cmd = N.TrackPopupMenuEx(menu, 0x0100 | 0x0008 | 0x0020 /* RETURNCMD | RIGHTALIGN | BOTTOMALIGN */, at.X, at.Y, Handle, IntPtr.Zero);
                 if (cmd == 1) OpenLog();
-                else if (cmd == 2) { confirmingReset = true; DoLayout(); cancelBtn.Focus(); }
+                else if (cmd == 2) Confirm("Reset colours, alerts and glow appearance?", "Reset", ResetDefaults);
+                else if (cmd == 3) Confirm("Remove Claude Code Glow from this PC?", "Uninstall", DoUninstall);
             } finally { N.DestroyMenu(menu); }
         }
 
-        internal void CancelReset()
+        void Confirm(string question, string action, Action act)
         {
-            if (!confirmingReset) return;
-            confirmingReset = false;
+            confirmQuestion = question;
+            confirmAct = act;
+            confirmBtn.Set(GlassButton.Kind.Primary, null, action, DoConfirm);
+            DoLayout();
+            cancelBtn.Focus();
+        }
+
+        internal void CancelConfirm()
+        {
+            if (confirmQuestion == null) return;
+            confirmQuestion = null;
+            confirmAct = null;
             DoLayout();
             moreBtn.Focus();
         }
 
-        void ConfirmReset()
+        void DoConfirm()
         {
-            confirmingReset = false;
-            ResetDefaults();
-            DoLayout();
-            moreBtn.Focus();
+            Action act = confirmAct;
+            CancelConfirm();
+            if (act != null) act();
+        }
+
+        // Runs the uninstaller the installer kept beside Glow.exe, in a window that
+        // shows each step. It closes this window along with the overlay.
+        void DoUninstall()
+        {
+            string u = GlowPaths.Uninstaller(Sd);
+            if (!File.Exists(u)) {      // installs from before it was kept: beside the installer
+                try {
+                    string inst = File.ReadAllText(GlowPaths.Installer(Sd)).Trim();
+                    u = Path.Combine(Path.GetDirectoryName(inst), "uninstall.ps1");
+                } catch (Exception) { }
+            }
+            if (!File.Exists(u)) { ShowError("Couldn't find the uninstaller: run uninstall.ps1 from where you installed it."); return; }
+            Try("start the uninstaller", delegate {
+                ProcessStartInfo psi = new ProcessStartInfo("powershell.exe", "-NoProfile -ExecutionPolicy Bypass -File \"" + u + "\" -Wait");
+                psi.UseShellExecute = true;
+                psi.WorkingDirectory = Path.GetTempPath();
+                Process.Start(psi);
+                Close();
+            });
         }
 
         void ResetDefaults()

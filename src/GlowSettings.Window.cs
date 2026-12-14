@@ -66,7 +66,9 @@ internal static partial class GlowSettings
         readonly float[] groupY = new float[2], groupH = new float[2];
         float foldY, foldBottom;
         readonly bool[] warnOn = new bool[2];
-        bool noteOn, appearanceOpen, confirmingReset, fixing, act2On;
+        bool noteOn, appearanceOpen, fixing, act2On;
+        string confirmQuestion;     // the footer asks this before a reset or an uninstall
+        Action confirmAct;
         string toastIssue;          // why Windows won't show our toasts, or null
         DateTime toastReadAt;
         bool wantDark, wantGlass, wantHC, themed;
@@ -150,8 +152,8 @@ internal static partial class GlowSettings
                 delegate (double v) { Cfg.Thickness = (int)v; Changed(PreviewKind); SyncFold(); }), ref tab);
             startup    = Add(new ToggleRow(this, "Start with Windows", null, true, ReadStartup(), SetStartup), ref tab);
             moreBtn    = Add(new GlassButton(this, GlassButton.Kind.Secondary, "\uE712", "More", ShowMore), ref tab);
-            cancelBtn  = Add(new GlassButton(this, GlassButton.Kind.Secondary, null, "Cancel", CancelReset), ref tab);
-            confirmBtn = Add(new GlassButton(this, GlassButton.Kind.Primary, null, "Reset", ConfirmReset), ref tab);
+            cancelBtn  = Add(new GlassButton(this, GlassButton.Kind.Secondary, null, "Cancel", CancelConfirm), ref tab);
+            confirmBtn = Add(new GlassButton(this, GlassButton.Kind.Primary, null, "Reset", DoConfirm), ref tab);
             SyncFold();
 
             tab = 300;
@@ -460,10 +462,11 @@ internal static partial class GlowSettings
             }
             foldBottom = gy;
 
-            startup.Visible = moreBtn.Visible = !confirmingReset;
-            cancelBtn.Visible = confirmBtn.Visible = confirmingReset;
+            bool confirming = confirmQuestion != null;
+            startup.Visible = moreBtn.Visible = !confirming;
+            cancelBtn.Visible = confirmBtn.Visible = confirming;
             float by = FooterY + (RowH - 32) / 2;
-            if (confirmingReset) {
+            if (confirming) {
                 float cw = confirmBtn.Natural(), nw = cancelBtn.Natural();
                 Place(confirmBtn, right - cw, by, cw, 32, 3);
                 Place(cancelBtn, right - cw - 8 - nw, by, nw, 32, 3);

@@ -135,8 +135,8 @@ internal static partial class GlowSettings
             g.SmoothingMode = sm;
 
             HLine(g, CX, right, FooterY);
-            if (confirmingReset)
-                Label(g, clip, "Reset colours, alerts and glow appearance?", F.Hint, p.Text, CX, FooterY, cancelBtn.Left / S - 12 - CX, RowH, StringAlignment.Near);
+            if (confirmQuestion != null)
+                Label(g, clip, confirmQuestion, F.Hint, p.Text, CX, FooterY, cancelBtn.Left / S - 12 - CX, RowH, StringAlignment.Near);
             if (PickKind != WaitKind.None && !noPanel) PaintPicker(g, clip);
         }
 
