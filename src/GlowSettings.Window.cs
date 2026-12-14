@@ -94,7 +94,7 @@ internal static partial class GlowSettings
         internal float PopT;
         internal bool PopAnimating;
         float popTarget;
-        Bitmap popUnder, popOver;
+        Surface popUnder, popOver;
         GlassControl popFocus;
         Graphics meter;
         List<string> wrapped;

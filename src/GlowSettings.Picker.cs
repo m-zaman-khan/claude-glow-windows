@@ -256,25 +256,26 @@ internal static partial class GlowSettings
             g.PixelOffsetMode = PixelOffsetMode.None;
             g.InterpolationMode = InterpolationMode.NearestNeighbor;
             g.CompositingMode = CompositingMode.SourceCopy;
-            g.DrawImage(popUnder, new Rectangle(0, 0, popUnder.Width, popUnder.Height));
+            g.DrawImage(popUnder.View, new Rectangle(0, 0, popUnder.Width, popUnder.Height));
             g.CompositingMode = CompositingMode.SourceOver;
             int dy = popTarget > 0 ? -Px((1 - PopT) * 4 * S) : 0;
             using (ImageAttributes ia = new ImageAttributes()) {
                 ColorMatrix cm = new ColorMatrix();
                 cm.Matrix33 = PopT;
                 ia.SetColorMatrix(cm);
-                g.DrawImage(popOver, new Rectangle(0, dy, popOver.Width, popOver.Height), 0, 0, popOver.Width, popOver.Height, GraphicsUnit.Pixel, ia);
+                g.DrawImage(popOver.View, new Rectangle(0, dy, popOver.Width, popOver.Height), 0, 0, popOver.Width, popOver.Height, GraphicsUnit.Pixel, ia);
             }
         }
 
         // The window's pixels for r (window px), drawn off-screen: the backdrop
         // and the children over it - everything but the picker, or the picker.
-        Bitmap Snapshot(Rectangle r, bool picker)
+        Surface Snapshot(Rectangle r, bool picker)
         {
-            Bitmap b = new Bitmap(r.Width, r.Height, PixelFormat.Format32bppPArgb);
+            Surface b = new Surface(r.Width, r.Height);
             noPanel = !picker;
             try {
-                using (Graphics g = Graphics.FromImage(b)) {
+                using (Graphics g = Graphics.FromImage(b.View))
+                using (DWrite.Bind(b, g, !Pal.Glass)) {
                     g.TextRenderingHint = TextHint;
                     g.TranslateTransform(-r.X, -r.Y);
                     PaintBackdrop(g, r);
