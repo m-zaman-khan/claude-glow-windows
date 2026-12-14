@@ -1,26 +1,9 @@
-//  GlowSettings.cs - the settings window, opened by Glow.exe --settings.
-//
-//  One fixed-size WinForms window, custom-painted on Windows 11 Acrylic glass,
-//  with solid colours where glass is unavailable and system colours in High
-//  Contrast. Every state change goes through GlowShared: settings.ini, the
-//  preview / paused / stopped markers, and the overlay's mutex and pid. Nothing
-//  stays resident: closing the window ends the process.
-//
-//  Painting: each control renders the window's backdrop under itself, then its
-//  own visuals, into a 32bpp premultiplied buffer, and copies that to the screen
-//  with SourceCopy so the alpha reaches DWM. Text is GDI+ greyscale-antialiased
-//  on glass, because ClearType cannot render onto a transparent surface.
-//
-//  Every type lives inside GlowSettings so nothing can collide with Glow.cs.
-//  C# 5 only: this is compiled by the csc.exe that ships with Windows.
+// The settings window (Glow.exe --settings): entry point, Start with Windows, drawing helpers.
+// Every type is nested in GlowSettings so nothing collides with Glow.cs. C# 5: built by the in-box csc.
 
 using System;
-using System.Collections.Generic;
-using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
-using System.Drawing.Imaging;
-using System.Drawing.Text;
 using System.Globalization;
 using System.IO;
 using System.Reflection;
@@ -49,8 +32,8 @@ internal static partial class GlowSettings
         return 0;
     }
 
-    // Per-monitor v2 before any window exists. If the process already chose
-    // (Glow.cs may have), make this thread per-monitor anyway.
+    // Per-monitor v2 before any window exists. If the process already chose,
+    // make this thread per-monitor anyway.
     static void SetDpiAwareness()
     {
         try {
@@ -85,7 +68,7 @@ internal static partial class GlowSettings
     // ------------------------------------------------------ start with Windows
     // On = our shortcut is in the Startup folder, points at this exe, and is not
     // switched off in StartupApproved (Task Manager's toggle: odd first byte).
-    // The folder and key are parameters so the test can use scratch ones.
+    // Folder and key are parameters so the test can use scratch ones.
     internal static bool StartWithWindows(string exe, string startupDir, string approvedKey)
     {
         string lnk = Path.Combine(startupDir, StartupLink);
@@ -121,7 +104,7 @@ internal static partial class GlowSettings
             Com(sc, "Save");
             Marshal.FinalReleaseComObject(sc);
         } finally { Marshal.FinalReleaseComObject(shell); }
-        // Enabled. 03 here is exactly what switched the glow off in October.
+        // 02 = enabled; Task Manager's "disabled" is 03.
         using (RegistryKey k = Registry.CurrentUser.CreateSubKey(approvedKey))
             k.SetValue(StartupLink, new byte[] { 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }, RegistryValueKind.Binary);
     }
@@ -183,7 +166,7 @@ internal static partial class GlowSettings
         using (SolidBrush b = new SolidBrush(c)) g.FillPath(b, p);
     }
 
-    // A stroke that stays inside r, like CSS's inset 0 0 0 Npx.
+    // A stroke that stays inside r.
     static void StrokeRound(Graphics g, Color c, RectangleF r, float rad, float w)
     {
         if (c.A == 0) return;
@@ -192,7 +175,7 @@ internal static partial class GlowSettings
         using (Pen pen = new Pen(c, w)) g.DrawPath(pen, p);
     }
 
-    // CSS inset 0 1px 0: a highlight band along the top inside edge.
+    // A highlight band along the top inside edge.
     static void TopEdge(Graphics g, Color c, RectangleF r, float rad, float px)
     {
         if (c.A == 0) return;

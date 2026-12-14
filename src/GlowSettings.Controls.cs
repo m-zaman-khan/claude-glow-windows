@@ -2,22 +2,14 @@
 
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
-using System.Drawing.Text;
-using System.Globalization;
-using System.IO;
-using System.Reflection;
 using System.Runtime.InteropServices;
-using System.Threading;
 using System.Windows.Forms;
-using Microsoft.Win32;
 
 internal static partial class GlowSettings
 {
-    // ---------------------------------------------------------- base control
     // Owner-drawn, focusable, keyboard-operable, and visible to accessibility.
     abstract class GlassControl : Control
     {
@@ -162,7 +154,6 @@ internal static partial class GlowSettings
         }
     }
 
-    // ---------------------------------------------------------------- button
     sealed class GlassButton : GlassControl
     {
         internal enum Kind { Primary, Secondary, Text, Link }
@@ -241,7 +232,6 @@ internal static partial class GlowSettings
         protected override void DrawFocus(Graphics g) { W.Ring(g, Visual, Radius); }
     }
 
-    // ---------------------------------------------------------------- toggle
     // A labelled row; the pill sits at the end, or at the start for the footer.
     sealed class ToggleRow : GlassControl
     {
@@ -315,7 +305,6 @@ internal static partial class GlowSettings
         protected override void DrawFocus(Graphics g) { W.Ring(g, Pill, 10 * S); }
     }
 
-    // ------------------------------------------------------------ alert chip
     // One channel (Glow, Sound, Toast) for one kind of wait: an icon and a
     // label, accent-tinted when on. A check button to accessibility.
     sealed class AlertChip : GlassControl
@@ -383,7 +372,6 @@ internal static partial class GlowSettings
         protected override void DrawFocus(Graphics g) { W.Ring(g, Visual, 7 * S); }
     }
 
-    // ---------------------------------------------------------------- slider
     // Label and mono value above a track; the thumb overhangs the track ends,
     // so the control is 12 px wider on each side.
     sealed class Slider : GlassControl
@@ -457,8 +445,8 @@ internal static partial class GlowSettings
             FillRound(g, P.Track, L(X0, 33, TrackW, 4), 2 * S);
             FillRound(g, P.Accent, L(X0, 33, Frac * TrackW, 4), 2 * S);
             PointF c = Thumb;
-            Dot(g, Color.FromArgb(60, 0, 0, 0), c.X, c.Y + S, 9 * S);              // 0 1px 3px shadow
-            Dot(g, Color.FromArgb(64, 0, 0, 0), c.X, c.Y, 9 * S);                  // 0 0 0 1px ring
+            Dot(g, Color.FromArgb(60, 0, 0, 0), c.X, c.Y + S, 9 * S);              // drop shadow
+            Dot(g, Color.FromArgb(64, 0, 0, 0), c.X, c.Y, 9 * S);                  // 1 px ring
             Dot(g, P.Knob, c.X, c.Y, 8 * S);
             if (Down || HoverT > 0) Dot(g, Fade(P.Accent, Math.Max(HoverT, PressT) * .9f), c.X, c.Y, (3 + PressT) * S);
         }
@@ -471,7 +459,6 @@ internal static partial class GlowSettings
         }
     }
 
-    // ---------------------------------------------------------------- swatch
     sealed class SwatchRow : GlassControl
     {
         readonly WaitKind kind;
@@ -524,7 +511,6 @@ internal static partial class GlowSettings
         protected override void DrawFocus(Graphics g) { StrokeRound(g, P.Focus, L(0, 0, LW, LH), 6 * S, 2 * S); }
     }
 
-    // ------------------------------------------------------ segmented control
     // Which colour the in-window preview (and Show on screen) uses.
     sealed class Segmented : GlassControl
     {
@@ -601,13 +587,9 @@ internal static partial class GlowSettings
         protected override void DrawFocus(Graphics g) { W.Ring(g, Visual, 7 * S); }
     }
 
-    // --------------------------------------------------------------- preview
-    // A miniature screen with the glow at its edges: current colour, intensity
-    // and thickness, breathing like the real one when pulse is on.
-    //
-    // The still picture and the glow at full strength are rendered once per
-    // change, as premultiplied pixels; a breathing frame only re-blends the glow
-    // pixels at the current alpha, so breathing costs next to nothing.
+    // A miniature screen with the glow at its edges, breathing like the real one
+    // when pulse is on. The still picture and the full-strength glow are kept as
+    // premultiplied pixels; a breathing frame only re-blends the glow's pixels.
     sealed class PreviewScreen : GlassControl
     {
         int[] still, glow, frame, lit;      // lit: indexes of the glow's pixels, litCount of them
@@ -794,7 +776,6 @@ internal static partial class GlowSettings
         }
     }
 
-    // ---------------------------------------------------------------- status
     sealed class StatusLine : GlassControl
     {
         St st = St.None;
@@ -849,7 +830,6 @@ internal static partial class GlowSettings
         }
     }
 
-    // ---------------------------------------------------------------- health
     // One quiet line: hooks wired and the last signal, or which folder isn't
     // wired. The folder paths are in the tooltip and the accessible description.
     sealed class HealthLine : GlassControl
@@ -896,7 +876,6 @@ internal static partial class GlowSettings
         }
     }
 
-    // ----------------------------------------------------------------- error
     // A line in the error colour, wrapped, with an optional link at its end:
     // the error under the status (Open log), the toast note (Open notification
     // settings), and a kind's "all channels off" warning (no link, static text).
@@ -969,7 +948,6 @@ internal static partial class GlowSettings
         protected override void DrawFocus(Graphics g) { W.Ring(g, L(3, 3, LW - 6, LH - 6), 4 * S); }
     }
 
-    // ----------------------------------------------------------- session row
     sealed class SessionRow : GlassControl
     {
         internal string Key;

@@ -1,25 +1,10 @@
 // Colours and fonts for the settings window.
 
 using System;
-using System.Collections.Generic;
-using System.Diagnostics;
 using System.Drawing;
-using System.Drawing.Drawing2D;
-using System.Drawing.Imaging;
-using System.Drawing.Text;
-using System.Globalization;
-using System.IO;
-using System.Reflection;
-using System.Runtime.InteropServices;
-using System.Threading;
-using System.Windows.Forms;
-using Microsoft.Win32;
 
 internal static partial class GlowSettings
 {
-    // ------------------------------------------------------------------ colours
-    // Spec 13: zinc neutrals, one accent, two text tones per theme. The glow
-    // colours are data and never come from here.
     sealed class Palette
     {
         internal bool Dark, Glass, HC;
@@ -46,8 +31,7 @@ internal static partial class GlowSettings
                 p.Hover = Fade(SystemColors.Highlight, .35f);
                 return p;
             }
-            // Text tones: labels near-white / near-black, hints a bright grey, so
-            // labels lead and hints support. Both still clear 4.5:1 over the worst backdrop (D4D4D8 ~6.4:1).
+            // Both text tones clear 4.5:1 over the worst backdrop (D4D4D8 is ~6.4:1).
             if (dark) {
                 p.Text = Rgb(0xFAFAFA); p.Muted = Rgb(0xD4D4D8); p.Dim = Rgb(0x8E8E97);
                 p.Base = glass ? Rgba(0x18181C, .80) : Rgb(0x0B0B0D);
@@ -56,8 +40,8 @@ internal static partial class GlowSettings
                 p.Fill = Rgba(0xFFFFFF, .06); p.FillOn = Rgba(0xFFFFFF, .13); p.Track = Rgba(0xFFFFFF, .16);
                 p.Off = Rgba(0xFFFFFF, .20); p.Knob = Rgb(0xFAFAFA); p.Hover = Rgba(0xFFFFFF, .07);
                 p.Error = Rgb(0xFFA3A3); p.Warn = Rgb(0xF2C98A); p.FocusGap = Rgba(0x141418, .9);
-                // Over the glass tint this lands at about #222227 at 92%, a raised
-                // panel that still clears 4.5:1 for every text tone on a white page.
+                // Over the glass tint this lands near #222227 at 92%, which keeps
+                // 4.5:1 for every text tone even over a white page.
                 p.PopFill = glass ? Rgba(0x27272D, .60) : Rgb(0x222227); p.PopEdge = Rgba(0xFFFFFF, .12);
             } else {
                 p.Text = Rgb(0x18181B); p.Muted = Rgb(0x3F3F46); p.Dim = Rgb(0x8A8A93);
@@ -74,11 +58,7 @@ internal static partial class GlowSettings
         }
     }
 
-    // ----------------------------------------------------------------- fonts
-    // Windows 11 fonts first, Windows 10 ones after. Sizes are CSS px, scaled.
-    // The type scale: section titles 15 semibold display,
-    // labels 14 semibold, hints 13 regular, numbers 12.5 mono. Buttons keep a
-    // 13 semibold; the rest are icons.
+    // Windows 11 families first, Windows 10 ones after. Sizes are 96-dpi px, times s.
     sealed class Fonts : IDisposable
     {
         internal readonly Font Title, Label, Button, Hint, HintLink, Mono, Ic9, Ic10, Ic12, Ic13;

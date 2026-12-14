@@ -1,25 +1,15 @@
 // GDI surface and Win32 interop for the settings window.
 
 using System;
-using System.Collections.Generic;
-using System.Diagnostics;
 using System.Drawing;
-using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
-using System.Drawing.Text;
-using System.Globalization;
-using System.IO;
-using System.Reflection;
 using System.Runtime.InteropServices;
-using System.Threading;
-using System.Windows.Forms;
-using Microsoft.Win32;
 
 internal static partial class GlowSettings
 {
     // A 32bpp top-down DIB section that GDI+ draws into directly. BitBlt from it
     // is a raw copy, premultiplied alpha included, and many times cheaper than
-    // GDI+ DrawImage onto a window DC (milliseconds per frame, measured).
+    // GDI+ DrawImage onto a window DC.
     sealed class Surface : IDisposable
     {
         internal readonly int Width, Height;
@@ -59,7 +49,6 @@ internal static partial class GlowSettings
         }
     }
 
-    // ------------------------------------------------------------------ native
     static class N
     {
         [StructLayout(LayoutKind.Sequential)]

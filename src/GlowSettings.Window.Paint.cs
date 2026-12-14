@@ -2,18 +2,11 @@
 
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
-using System.Drawing.Imaging;
 using System.Drawing.Text;
 using System.Globalization;
-using System.IO;
-using System.Reflection;
-using System.Runtime.InteropServices;
-using System.Threading;
 using System.Windows.Forms;
-using Microsoft.Win32;
 
 internal static partial class GlowSettings
 {
@@ -45,10 +38,9 @@ internal static partial class GlowSettings
             return lines;
         }
 
-        // The window's own pixels for one clip rect, drawn into a premultiplied
-        // buffer that keeps its alpha all the way to DWM. Children pass their
-        // offset and draw themselves over the backdrop that lies under them.
-        // One window-sized buffer serves every paint.
+        // Every paint, the window's and each child's, renders the backdrop under
+        // its clip and then its own drawing into one window-sized premultiplied
+        // buffer, and BitBlts that out so the alpha reaches DWM's glass.
         Surface buffer;
 
         internal void Buffered(PaintEventArgs e, Point origin, Action<Graphics> local, bool backdrop = true)
@@ -92,8 +84,7 @@ internal static partial class GlowSettings
             return pickPanel.Bounds.Contains(clip);
         }
 
-        // Tint, the lifted left pane, hairlines between sections (never cards),
-        // and the static text. Clip is in window pixels.
+        // Tint, left pane, hairlines and the static text. Clip is in window pixels.
         internal void PaintBackdrop(Graphics g, Rectangle clip)
         {
             Palette p = Pal;
@@ -154,9 +145,9 @@ internal static partial class GlowSettings
             SmoothingMode sm = g.SmoothingMode;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             int a = p.HC ? 0 : (int)((p.Dark ? 12 : 5) * (PopAnimating ? PopT : 1));
-            // A soft shadow, offset down, fading in with the panel. The panel's
-            // fill below wipes it inside, so skip that part: eight antialiased
-            // fills over the whole panel cost milliseconds a paint.
+            // The shadow fades in with the panel. The panel's fill wipes it inside,
+            // so only the edge is drawn: eight antialiased fills over the whole
+            // panel cost milliseconds a paint.
             RectangleF inner = RectangleF.Inflate(r, -rad - 1, -rad - 1);
             if (a > 0 && !inner.Contains(clip)) {
                 Region keep = g.Clip;

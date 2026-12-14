@@ -4,20 +4,14 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
-using System.Drawing.Drawing2D;
-using System.Drawing.Imaging;
 using System.Drawing.Text;
 using System.Globalization;
-using System.IO;
-using System.Reflection;
 using System.Runtime.InteropServices;
-using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
 internal static partial class GlowSettings
 {
-    // ------------------------------------------------------------------ window
     sealed partial class Window : Form
     {
         internal readonly string Sd;
@@ -154,7 +148,6 @@ internal static partial class GlowSettings
             logLink   = Add(new GlassButton(this, GlassButton.Kind.Link, null, "Open log", OpenLog), ref tab);
             resetLink = Add(new GlassButton(this, GlassButton.Kind.Link, null, "Reset to defaults", ResetDefaults), ref tab);
 
-            // The picker sits above everything else; its panel hides what's under it.
             tab = 300;
             pickPanel = new PickerPanel(this);
             Controls.Add(pickPanel);
@@ -344,8 +337,7 @@ internal static partial class GlowSettings
             }
             Pal = Palette.Make(dark, ok, hc);
             // The caption is non-client, so the tint can't reach it: give it the
-            // colour the tinted glass averages to (or the solid base), so title bar
-            // and body read as one surface, with the title in the muted tone.
+            // colour the tinted glass averages to (or the solid base).
             Color capColor = !ok ? Pal.Base : dark ? Rgb(0x1D1D21) : Rgb(0xF4F4F6);
             int cap = hc ? -1 : ColorRef(capColor), txt = hc ? -1 : ColorRef(Pal.Muted);
             N.DwmSetWindowAttribute(h, 35 /* DWMWA_CAPTION_COLOR */, ref cap, 4);
@@ -353,6 +345,7 @@ internal static partial class GlowSettings
             Invalidate(true);
         }
 
+        // ClearType can't render onto a transparent surface, so glass gets greyscale.
         internal TextRenderingHint TextHint {
             get { return Pal != null && !Pal.Glass ? TextRenderingHint.ClearTypeGridFit : TextRenderingHint.AntiAliasGridFit; }
         }
@@ -370,8 +363,8 @@ internal static partial class GlowSettings
             c.Bounds = R(x - margin, y - margin, w + 2 * margin, h + 2 * margin);
         }
 
-        // Positions in CSS px (760 x Hgt body), 24 px outer padding. Controls get
-        // a 3 px margin wherever their focus ring is drawn outside the visual.
+        // Positions in logical px, 24 px outer padding. Controls get a 3 px margin
+        // wherever their focus ring is drawn outside the visual.
         void DoLayout()
         {
             if (F == null || !IsHandleCreated) return;
@@ -381,7 +374,6 @@ internal static partial class GlowSettings
             N.RECT cr;
             N.GetClientRect(Handle, out cr);
             if (cr.R != want.Width || cr.B != want.Height) Size = new Size(Width + want.Width - cr.R, Height + want.Height - cr.B);
-            // Left column: preview, status and health, then the waiting list.
             float w;
             w = showBtn.Natural(); Place(showBtn, 316 - w, 19, w, 24, 3);
             Place(preview, 24, 52, 292, 176, 0);
@@ -400,7 +392,6 @@ internal static partial class GlowSettings
             ruleY2 = y + 16; waitY = ruleY2 + 16; rowsTop = waitY + 26;
             for (int i = 0; i < rows.Count; i++) Place(rows[i], 14, rowsTop + i * RowH, 312, RowH, 0);
 
-            // Right column: Colours, Glow, Alerts, and the footer.
             Place(swBlocked, CX - 8, 46, CW + 16, 36, 0);
             Place(swDone, CX - 8, 82, CW + 16, 36, 0);
             Place(intensity, CX - 12, 175, CW + 24, 48, 0);

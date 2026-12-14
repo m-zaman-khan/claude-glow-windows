@@ -2,24 +2,15 @@
 
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
-using System.Drawing.Text;
-using System.Globalization;
-using System.IO;
-using System.Reflection;
-using System.Runtime.InteropServices;
-using System.Threading;
 using System.Windows.Forms;
-using Microsoft.Win32;
 
 internal static partial class GlowSettings
 {
     sealed partial class Window
     {
-        // ------------------------------------------------------- colour picker
         // A colour row opens its picker; the same row again closes it, keeping
         // the colour.
         internal void PickColor(WaitKind kind)
@@ -81,7 +72,6 @@ internal static partial class GlowSettings
         Color KindColor(WaitKind k) { return k == WaitKind.Done ? Cfg.DoneColor : Cfg.BlockedColor; }
         void SetKindColor(WaitKind k, Color c) { if (k == WaitKind.Done) Cfg.DoneColor = c; else Cfg.BlockedColor = c; }
 
-        // A swatch chosen, a valid hex typed, a handle dragged, or Reset.
         internal void PickerSet(Color c, bool fromHsv, bool fromHex)
         {
             if (!PickActive) return;
@@ -169,7 +159,6 @@ internal static partial class GlowSettings
             else saveTimer.Stop();
         }
 
-        // Esc closes the picker and puts the colour back.
         protected override bool ProcessDialogKey(Keys keyData)
         {
             if (PickActive && keyData == Keys.Escape) { ClosePicker(false); return true; }
@@ -308,7 +297,6 @@ internal static partial class GlowSettings
 
     }
 
-    // ---------------------------------------------------------- picker panel
     // The popover's surface (painted with the backdrop) and the group a screen
     // reader announces. While it fades it shows the two snapshots instead.
     sealed class PickerPanel : GlassControl
@@ -320,7 +308,6 @@ internal static partial class GlowSettings
         protected override void OnPaint(PaintEventArgs e) { W.Buffered(e, Location, Draw, !W.PopCovers(Size)); }
     }
 
-    // -------------------------------------------------------- palette swatch
     // One of the picker's twelve colours: a radio button named by colour and
     // hex. Pointing previews it, a click or Space picks it, Enter picks and
     // closes, the arrows move through the 6 x 2 grid.
@@ -394,7 +381,6 @@ internal static partial class GlowSettings
         protected override void DrawFocus(Graphics g) { StrokeRound(g, P.Focus, RectangleF.Inflate(Visual, 4 * S, 4 * S), 12 * S, 2 * S); }
     }
 
-    // ------------------------------------------------------------- hex field
     // An owner-drawn one-line edit for #rrggbb: hex digits and one leading #,
     // Backspace, Delete, Left/Right, Home/End, Ctrl+A/C/V. The colour follows
     // only a valid value. The caret blinks only while it has focus.
@@ -416,7 +402,6 @@ internal static partial class GlowSettings
 
         internal bool Bad { get { Color c; return !TryHex(text, out c); } }
 
-        // From the picker: shows the value, raises nothing.
         internal void SetText(string t, bool raise)
         {
             text = Clean(t);
@@ -572,7 +557,6 @@ internal static partial class GlowSettings
         }
     }
 
-    // -------------------------------------------------- saturation and value
     // The custom section's square for the current hue: saturation across,
     // brightness up. A slider to accessibility; the arrows nudge it.
     sealed class SvSquare : GlassControl
@@ -643,7 +627,6 @@ internal static partial class GlowSettings
         protected override void DrawFocus(Graphics g) { W.Ring(g, Area, 8 * S); }
     }
 
-    // --------------------------------------------------------------- hue strip
     sealed class HueStrip : GlassControl
     {
         const float X0 = 12;
