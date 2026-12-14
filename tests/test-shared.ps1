@@ -1,9 +1,7 @@
 #Requires -Version 5.1
-<#
-  test-shared.ps1 - the contract in GlowShared.cs that the overlay, the settings
-  window and the hooks all depend on. No windows and no overlay: just the rules
-  for settings, paths, markers, pause, preview and instance identity.
-#>
+# The GlowShared.cs contract the overlay, settings window and hooks rely on:
+# settings, paths, markers, pause, preview, instance identity, the Claude Code
+# session index and health. No windows, no overlay.
 $ErrorActionPreference = 'Stop'
 $here = Join-Path (Split-Path -Parent $PSScriptRoot) 'src'
 $refs = if ($PSVersionTable.PSEdition -eq 'Core') {

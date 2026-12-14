@@ -1,17 +1,6 @@
-<#
-  End to end against a real Claude Code session.
-
-      powershell -ExecutionPolicy Bypass -File test-e2e.ps1
-
-  The other suites drive the launcher and the overlay directly. This one runs
-  `claude -p` for real, so Claude Code fires its own hooks with its own session
-  id, and then watches the screen. It is the only test that would have caught
-  SessionEnd wiping a finished-turn marker before it could ever be seen, and the
-  only one that proves a self-healed overlay outlives the session that revived it.
-
-  Needs the claude CLI on PATH and a signed-in account, and it spends a few
-  tokens. Not run in CI for those reasons.
-#>
+# A real `claude -p` session firing its own hooks at the installed overlay, read
+# back off the screen, and a self-healed overlay outliving that session. Needs the
+# claude CLI signed in and spends a few tokens, so it is not run in CI.
 #Requires -Version 5.1
 $ErrorActionPreference = 'Stop'
 
@@ -41,9 +30,8 @@ if (-not $running) {
     Write-Host 'skip claude-glow is not running; install it first' -ForegroundColor Yellow; exit 0
 }
 
-# Average colour of a strip along the top edge. A finished turn glows blue and a
-# block glows orange, so "lit" is any clear shift away from the baseline, not
-# warmth.
+# Average colour along the top edge. "Lit" is any clear shift from the baseline,
+# whichever the colour.
 function Get-EdgeColour {
     $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
     $w = [Math]::Min(400, $b.Width); $h = 24
@@ -100,9 +88,8 @@ if ($markerAt -and $litAt) {
 if ($litAt -and $darkAt) {
     Assert 'it expires by itself'             (($darkAt - $litAt) -gt 3.0 -and ($darkAt - $litAt) -lt 12.0)
 }
-# While you are away (locked, or no input for 2 minutes) the overlay keeps spent
-# finished-turn markers to re-show when you are back - so during an unattended
-# run, "kept" is the right answer, not a failure.
+# While you are away (locked, or 2 minutes without input) the overlay keeps spent
+# finished-turn markers to re-show later, so an unattended run keeps it.
 Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class E2EIdle { [StructLayout(LayoutKind.Sequential)] struct L { public uint cbSize, dwTime; } [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref L p); public static double Seconds() { L l = new L(); l.cbSize = 8; GetLastInputInfo(ref l); return unchecked((uint)Environment.TickCount - l.dwTime) / 1000.0; } }'
 $idle = [E2EIdle]::Seconds()
 if ($null -eq $markerGone -and $idle -ge 120) {
@@ -111,11 +98,8 @@ if ($null -eq $markerGone -and $idle -ge 120) {
     Assert 'the spent marker is cleaned up'   ($null -ne $markerGone)
 }
 
-# --- self-heal survives Claude ---------------------------------------------
-# Kill the overlay the way a crash would - no "stopped" left behind - and let a
-# real session's hooks bring it back. The revived overlay must outlive the
-# session: Claude Code may clean up its hooks' process tree, and an overlay
-# started inside that tree would go with it.
+# Kill the overlay as a crash would (no "stopped") and let a real session's hooks
+# revive it. It must outlive the session, whose process tree may be cleaned up.
 Write-Host ''
 Write-Host 'self-heal: killing the overlay, then running a real session...'
 $exe = Join-Path $state 'Glow.exe'
@@ -138,8 +122,7 @@ Assert 'an overlay is running after the session has exited'          $revived
 # Leave things as found.
 if (-not $revived) { Start-Process -FilePath $exe }
 
-# Leave no finished-turn markers from our own claude -p runs behind: while you
-# are away they would be kept and re-shown - a glow you never caused.
+# Our own finished-turn markers would be kept while you are away and re-shown.
 Get-ChildItem $sess -Filter *.done -File -ErrorAction SilentlyContinue |
     Where-Object { $_.LastWriteTime -ge $testStart } | Remove-Item -Force -ErrorAction SilentlyContinue
 

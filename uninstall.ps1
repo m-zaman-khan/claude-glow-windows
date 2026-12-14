@@ -3,8 +3,7 @@
   Remove claude-glow: stop it, drop the shortcuts and toast registration, unwire the hooks.
 
 .DESCRIPTION
-  A timestamped backup of settings.json is written before the hooks are removed.
-  Other hooks in the file are left untouched.
+  Each settings.json that held our hooks is backed up first; other hooks stay.
 #>
 #Requires -Version 5.1
 [CmdletBinding()]
@@ -19,18 +18,13 @@ $settingsPaths = @(Get-GlowSettingsPath)
 $shortcutPath = Join-Path ([Environment]::GetFolderPath('Startup')) 'Claude Code Glow.lnk'
 $startMenuPath = Join-Path ([Environment]::GetFolderPath('Programs')) 'Claude Code Glow.lnk'
 
-# --- Stop it ---------------------------------------------------------------
 # "stopped" first, so a hook firing mid-uninstall cannot revive the overlay.
-# Then close every Glow.exe running from the state dir - the overlay and any
-# open settings window - matched by full path, never by name, so another copy
-# of Glow.exe elsewhere is left alone.
 if (Test-Path -LiteralPath $stateDir) {
     [System.IO.File]::WriteAllText((Join-Path $stateDir 'stopped'), '')
     $closed = @(Stop-GlowProcesses -StateDir $stateDir)
     if ($closed.Count) { Write-Host "Stopped Glow.exe (pid $($closed -join ', '))." }
 }
 
-# --- Shortcuts -------------------------------------------------------------
 foreach ($lnk in $shortcutPath, $startMenuPath) {
     if (Test-Path -LiteralPath $lnk) {
         Remove-Item -LiteralPath $lnk -Force
@@ -41,17 +35,13 @@ foreach ($lnk in $shortcutPath, $startMenuPath) {
 Remove-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder' `
                     -Name 'Claude Code Glow.lnk' -ErrorAction SilentlyContinue
 
-# --- Toasts ----------------------------------------------------------------
-# The claude-glow: link and the toast app id. Quiet if they were never there.
 Unregister-GlowProtocol
 Unregister-GlowToastApp
 # Windows adds this for the app id on its first toast.
 Remove-Item -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings\ClaudeCode.Glow' `
             -Recurse -Force -ErrorAction SilentlyContinue
 
-# --- Hooks -----------------------------------------------------------------
-# WSL hooks are cleaned whether or not -Wsl was used at install time, so an
-# uninstall never leaves hooks pointing at a launcher that is gone.
+# WSL hooks too, whether or not install ran with -Wsl.
 $distro = Get-WslDefaultDistro
 if ($distro) {
     $target = Get-WslGlowTarget -Distro $distro -WindowsScriptPath (Join-Path $stateDir 'glow.sh')
@@ -75,7 +65,6 @@ foreach ($settingsPath in $settingsPaths) {
     }
 }
 
-# --- State -----------------------------------------------------------------
 if (Test-Path -LiteralPath $stateDir) {
     Remove-Item -LiteralPath $stateDir -Recurse -Force -ErrorAction SilentlyContinue
     if (Test-Path -LiteralPath $stateDir) { Write-Warning "Could not remove all of $stateDir; something still has a file in it open." }

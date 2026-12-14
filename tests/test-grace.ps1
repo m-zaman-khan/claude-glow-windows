@@ -1,14 +1,6 @@
-<#
-  When the glow is allowed to appear, and when it is allowed to make a sound.
-
-      powershell -ExecutionPolicy Bypass -File test-grace.ps1
-
-  Which window is focused is deliberately not part of the rule. Four chat tabs
-  are one editor process, and a terminal in another window is a Claude host too,
-  so "a Claude window is frontmost" says nothing about whether you can see the
-  session that is asking. Every version that consulted focus swallowed signals
-  from sessions in other windows.
-#>
+# When the glow, its sound and its toasts may appear: grace, expiry, sweeps, away,
+# pause. Focus is deliberately not part of the rule: one editor hosts many chat
+# tabs, so a frontmost Claude window says nothing about the session asking.
 #Requires -Version 5.1
 $ErrorActionPreference = 'Stop'
 . (Join-Path (Split-Path -Parent $PSScriptRoot) 'scripts\hooks-lib.ps1')
@@ -21,16 +13,14 @@ Add-Type -Namespace G -Name W -MemberDefinition @'
 '@
 [G.W]::SetProcessDpiAwarenessContext([IntPtr] -4) | Out-Null
 
-# A throwaway state directory, never the live one. Pointing these at the real
-# folder meant an interrupted run could leave a blocked marker behind - and
-# blocked markers never expire, so the screen stayed lit with no explanation.
+# A throwaway state dir: an interrupted run must not leave a blocked marker,
+# which never expires, in the live one.
 $state = Join-Path $env:TEMP "claude-glow-test-$PID"
 $sess  = Join-Path $state 'sessions'
 $ini   = Join-Path $state 'settings.ini'
 $log   = Join-Path $state 'claude-glow.log'
 New-Item -ItemType Directory -Path $sess -Force | Out-Null
-# A steady glow: this file is about timing, and the pulse has its own check in
-# test-overlay.ps1.
+# A steady glow; the pulse is test-overlay.ps1's.
 [IO.File]::WriteAllText($ini, "pulse=false`r`n")
 $fails = 0
 function Assert { param([string] $N, [bool] $C)
@@ -51,8 +41,7 @@ function Get-Edge {
     [pscustomobject] @{ R = $r / $n; G = $gr / $n; B = $bl / $n }
 }
 
-# How far the top edge has moved from the dark baseline: Euclidean RGB distance,
-# so a blue glow counts as much as an orange one.
+# Euclidean RGB distance from the dark baseline, so blue counts as much as orange.
 function Get-Lift {
     $s = Get-Edge
     [Math]::Sqrt([Math]::Pow($s.R - $base.R, 2) + [Math]::Pow($s.G - $base.G, 2) + [Math]::Pow($s.B - $base.B, 2))
@@ -72,9 +61,8 @@ $prof     = Join-Path $state 'profile'
 $claudeSs = Join-Path $prof '.claude\sessions'
 New-Item -ItemType Directory -Path $claudeSs -Force | Out-Null
 
-# Toasts go to a throwaway app id, never the real ClaudeCode.Glow entry in the
-# notification centre. Windows shows toasts only for an id it knows, so it is
-# registered for the run and deleted again in the finally below.
+# Toasts go to a throwaway app id, registered for the run and deleted in the
+# finally below; the real ClaudeCode.Glow entry is never touched.
 $toastId  = "ClaudeCode.Glow.Test$PID"
 $toastReg = "HKCU:\Software\Classes\AppUserModelId\$toastId"
 $toastKeys = 'toast-blk', 'toast-done', 'toast-paused'
@@ -88,9 +76,8 @@ $gt  = $asm.GetType('GlowToast')
 $gt.GetField('AppId').SetValue($null, $toastId)
 function Get-ToastCount([string] $key) { [int] $gt.GetMethod('CountInHistory').Invoke($null, @($key)) }
 
-# 2s grace, 3s ttl instead of 3s / 5s so the run stays short. -AwayTestMs: never
-# idle-away, or a quiet keyboard during the run would stop the sweeping tested
-# here; away is driven below by lock and unlock instead.
+# A 2 s grace and 3 s TTL keep the run short. Never idle-away, or a quiet keyboard
+# would stop the sweeping tested here; away is driven by lock and unlock instead.
 $savedProfile = $env:USERPROFILE; $savedCfgDir = $env:CLAUDE_CONFIG_DIR
 try {
     $env:USERPROFILE = $prof; Remove-Item Env:\CLAUDE_CONFIG_DIR -ErrorAction SilentlyContinue
@@ -101,11 +88,9 @@ try {
     if ($null -ne $savedCfgDir) { $env:CLAUDE_CONFIG_DIR = $savedCfgDir }
 }
 Start-Sleep -Seconds 3
-# A black backdrop under the sampled patch of the top edge, opened after the
-# overlay so its strips - which re-raise themselves whenever the glow comes on -
-# sit above it. Without it, whatever window is up there moves the pixels by
-# itself: an editor whose title changes while Claude works failed the dark
-# checks of a glow that was off. Never pumped, so ghosting is off for it.
+# A black backdrop under the sampled patch, opened after the overlay so its
+# strips sit above it; otherwise whatever window is up there moves the pixels by
+# itself. Never pumped, so ghosting is off for it.
 [G.W]::DisableProcessWindowsGhosting()
 $pb = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
 $bw = [Math]::Min(440, $pb.Width)
@@ -138,8 +123,6 @@ Assert 'its marker survives'                  (Test-Path (Join-Path $sess 'sess-
 
 Write-Host ''
 Write-Host '=== a session in another window still reaches you ==='
-# This is the case focus used to swallow: a block raised by the extension while
-# you sit in a terminal, which was also treated as a Claude window.
 Assert 'still lit while this very terminal is frontmost' (Test-Lit)
 
 Write-Host ''
@@ -172,8 +155,8 @@ while ((Test-Path (Join-Path $sess 'killed-sess')) -and $sw.Elapsed.TotalSeconds
 Write-Host ("  (swept {0:N1}s after the process died)" -f $sw.Elapsed.TotalSeconds)
 Assert 'once its process dies, the block is swept within ~7s' (-not (Test-Path (Join-Path $sess 'killed-sess')) -and $sw.Elapsed.TotalSeconds -lt 7.5)
 Assert 'logged by its project folder'                   ((Get-LogCount 'swept   victim-project (session ended without SessionEnd)') -eq 1)
-# Session names are often written from your prompts, and the log goes into bug
-# reports. The name may show in the window and tray, never in the log.
+# Session names come from your prompts and the log goes into bug reports: the
+# window and tray may show a name, the log never.
 Assert 'and the session name never reaches the log'     ((Get-LogCount 'Killed in a test') -eq 0)
 Assert 'a session with no session file is kept'         (Test-Path (Join-Path $sess 'unknown-sess'))
 Remove-Item (Join-Path $sess 'unknown-sess') -Force
@@ -313,17 +296,16 @@ $p.Refresh()
 $ws = $p.WorkingSet64 / 1MB
 $grew = ($p.PrivateMemorySize64 - $privateBefore) / 1MB
 Write-Host ('working set {0:N1} MB, private memory +{1:N1} MB across the toasts, {2} modules' -f $ws, $grew, @($p.Modules).Count)
-# The first toast maps Windows' shared notification DLLs, which count in the
-# working set but are shared with every other app that toasts. What the
-# overlay itself keeps is its private memory, so that is what is held down.
+# The first toast maps Windows' shared notification DLLs into the working set;
+# the overlay's own cost is its private memory.
 Assert 'private memory grew under 8 MB'            ($grew -lt 8)
 Assert 'System.Windows.Forms is still not loaded'  (@($p.Modules | Where-Object { $_.ModuleName -like 'System.Windows.Forms*' }).Count -eq 0)
 [IO.File]::WriteAllText($ini, "pulse=false`r`n")
 
 Write-Host ''
 Write-Host '=== destroying a strip must not take the overlay with it ==='
-# Every monitor layout change destroys and rebuilds all the strips. Quitting on
-# their WM_DESTROY killed the overlay silently on every plug, unplug or sleep.
+# Every monitor change destroys and rebuilds the strips; a strip's WM_DESTROY
+# must not quit the overlay.
 Add-Type -Namespace D -Name W -MemberDefinition @'
   public delegate bool EnumProc(System.IntPtr h, System.IntPtr p);
   [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, System.IntPtr p);

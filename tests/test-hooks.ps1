@@ -1,11 +1,5 @@
-<#
-  Self-check for the settings.json surgery, which is the only part of this repo
-  that can quietly eat someone else's config, and for the generated launcher
-  scripts, which are what keep two concurrent sessions from clearing each
-  other's glow.
-
-      powershell -ExecutionPolicy Bypass -File test-hooks.ps1
-#>
+# settings.json merge and unmerge, the generated launchers driven for real,
+# self-heal, and the install helpers, all against temp dirs and scratch keys.
 #Requires -Version 5.1
 $ErrorActionPreference = 'Stop'
 . (Join-Path (Split-Path -Parent $PSScriptRoot) 'scripts\hooks-lib.ps1')
@@ -23,8 +17,7 @@ function Assert {
     }
 }
 
-# Round-trip through JSON the way install.ps1 does, so the test exercises the
-# real ConvertTo-Json / ConvertFrom-Json shapes rather than in-memory hashtables.
+# Through real JSON, as install.ps1 does, not just in-memory hashtables.
 function Roundtrip {
     param($Settings)
     return ConvertTo-GlowHashtable (($Settings | ConvertTo-Json -Depth 32) | ConvertFrom-Json)
@@ -55,8 +48,6 @@ Assert 'launcher path passed as argv, so its space needs no quoting' (
     @(@(@($s.hooks.Stop)[0]['hooks'])[0]['args']) -contains $launcher)
 
 Write-Host 'finished vs blocked'
-# Stop means "your answer is ready", not "Claude is blocked" - an idle tab must
-# not hold the screen, while a real block must.
 $stopHook = @(@($s.hooks.Stop)[0]['hooks'])[0]
 $askHook  = @(@($s.hooks.PreToolUse)[0]['hooks'])[0]
 $notifHook= @(@($s.hooks.Notification)[0]['hooks'])[0]
@@ -66,23 +57,13 @@ Assert 'Stop marks the turn finished'        (@($stopHook['args'])[-1] -eq 'done
 Assert 'AskUserQuestion marks it blocked'    (@($askHook['args'])[-1]  -eq 'on')
 Assert 'permission prompts mark it blocked'  (@($notifHook['args'])[-1] -eq 'on')
 Assert 'answering clears'                    (@($offHook['args'])[-1]  -eq 'off')
-# SessionEnd is not the same as answering: with claude -p the session ends the
-# instant the turn does, and clearing the finished marker there would kill the
-# signal before it could ever show.
 Assert 'SessionEnd only drops the block'     (@($endHook['args'])[-1]  -eq 'end')
-
-# Three events the first wiring missed. PermissionRequest fires as the dialog
-# appears; the permission_prompt notification can arrive seconds later.
-# PermissionDenied: nothing used to fire when you said no, so the glow stuck.
-# StopFailure replaces Stop when a turn dies on an API error.
 $permReq  = @(@($s.hooks.PermissionRequest)[0]['hooks'])[0]
 $permDen  = @(@($s.hooks.PermissionDenied)[0]['hooks'])[0]
 $stopFail = @(@($s.hooks.StopFailure)[0]['hooks'])[0]
 Assert 'a permission request marks it blocked at once'     ($null -ne $permReq -and @($permReq['args'])[-1] -eq 'on')
 Assert 'a denied permission clears it'                     ($null -ne $permDen -and @($permDen['args'])[-1] -eq 'off')
 Assert 'a turn that died on an API error still glows done' ($null -ne $stopFail -and @($stopFail['args'])[-1] -eq 'done')
-# PermissionDenied is the auto-mode classifier saying no. Esc, or No on a
-# permission dialog, fires Interrupt instead.
 $interrupt = @(@($s.hooks.Interrupt)[0]['hooks'])[0]
 Assert 'pressing Esc or saying No (Interrupt) clears it'   ($null -ne $interrupt -and @($interrupt['args'])[-1] -eq 'off')
 
@@ -159,10 +140,7 @@ Assert 'recognised as ours'            ((Count-GlowHook $w) -eq $wiringCount)
 Assert 'uninstall strips wsl entries'  ((Count-GlowHook (Roundtrip (Remove-GlowHook -Settings $w))) -eq 0)
 
 Write-Host 'settings path resolution'
-# Claude Code honours CLAUDE_CONFIG_DIR. Ignoring it writes the hooks somewhere
-# Claude Code never reads, and the glow silently never fires - which is exactly
-# what happened on the first real install. A fake profile stands in for
-# %USERPROFILE%, so the real .claude folders are never read here.
+# A fake profile stands in for %USERPROFILE%; the real .claude folders are never read.
 $prof = Join-Path $env:TEMP "claude-glow-profile-$PID"
 Remove-Item $prof -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Path $prof -Force | Out-Null
@@ -174,7 +152,7 @@ try {
         (@(Get-GlowSettingsPath -UserProfile $prof).Count -eq 1) -and (@(Get-GlowSettingsPath -UserProfile $prof)[0] -eq $default))
     Assert 'defaults to %USERPROFILE%' (
         @(Get-GlowSettingsPath)[0] -eq [System.IO.Path]::Combine($env:USERPROFILE, '.claude\settings.json'))
-    # A drive that does not exist on this machine: the resolver must not care.
+    # No Q: drive here; the resolver must not care.
     $env:CLAUDE_CONFIG_DIR = 'Q:\alt\.claude-alt'
     $both = @(Get-GlowSettingsPath -UserProfile $prof)
     Assert 'set gives BOTH, so an IDE extension on the default is wired too' ($both.Count -eq 2)
@@ -185,9 +163,6 @@ try {
     $env:CLAUDE_CONFIG_DIR = '   '
     Assert 'blank falls back to the default alone' (@(Get-GlowSettingsPath -UserProfile $prof).Count -eq 1)
 
-    # Other .claude-* config folders (a second account, say) are wired too, but
-    # only ones that hold a settings.json: a backup or an empty folder is not a
-    # config Claude Code reads.
     Remove-Item Env:\CLAUDE_CONFIG_DIR -ErrorAction SilentlyContinue
     New-Item -ItemType Directory -Path (Join-Path $prof '.claude-x'), (Join-Path $prof '.claude-y') -Force | Out-Null
     [System.IO.File]::WriteAllText((Join-Path $prof '.claude-x\settings.json'), '{}')
@@ -207,7 +182,6 @@ Write-Host 'settings file encoding'
 $tmp = Join-Path $env:TEMP "claude-glow-bom-$PID.json"
 Write-GlowSettings -Settings (Merge-GlowHook -Settings ([ordered] @{ model = 'opus' }) -LauncherPath $launcher) -Path $tmp
 $bytes = [System.IO.File]::ReadAllBytes($tmp)
-# A leading BOM makes Node's JSON.parse throw, and this file is read by Node.
 Assert 'no UTF-8 BOM' (-not ($bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF))
 Assert 'round-trips as valid JSON' (
     ((Get-Content -LiteralPath $tmp -Raw | ConvertFrom-Json).model) -eq 'opus')
@@ -224,9 +198,6 @@ function wsl.exe { cmd.exe /u /c "echo   NAME      STATE           VERSION& echo
 try { Assert 'a warning on stderr does not hide the default distro' ((Get-WslDefaultDistro) -eq 'Ubuntu') }
 finally { Remove-Item Function:\wsl.exe }
 
-# ---------------------------------------------------------------------------
-# The launcher is what actually fixes the multi-session bug, so drive the real
-# generated script rather than trusting that it says the right things.
 Write-Host 'launcher scripts (CLAUDE_PROJECT_DIR fallback path)'
 $stateDir = Join-Path $env:TEMP "claude-glow-launcher-$PID"
 Remove-Item $stateDir -Recurse -Force -ErrorAction SilentlyContinue
@@ -236,9 +207,8 @@ $sessions = Join-Path $stateDir 'sessions'
 function Invoke-Launcher {
     param([string] $Project, [string] $Action)
     $prev = $env:CLAUDE_PROJECT_DIR
-    # This test process inherits CLAUDE_CODE_SESSION_ID from the Claude Code
-    # session running it. Leaving it set would key every call on that one id and
-    # quietly test nothing, so clear it to exercise the project fallback.
+    # A test run from Claude Code inherits its CLAUDE_CODE_SESSION_ID, which
+    # would key every call on that one id.
     $prevSid = $env:CLAUDE_CODE_SESSION_ID
     Remove-Item Env:\CLAUDE_CODE_SESSION_ID -ErrorAction SilentlyContinue
     $env:CLAUDE_PROJECT_DIR = $Project
@@ -263,8 +233,6 @@ Assert 'same project twice is still one file' ((Get-SessionCount) -eq 1)
 Invoke-Launcher $projB 'on'
 Assert 'a second project adds a second file' ((Get-SessionCount) -eq 2)
 
-# The actual bug: B finishing a tool call used to wipe the single shared flag
-# and silently drop A's request for attention.
 Invoke-Launcher $projB 'off'
 Assert 'one project going off leaves the other waiting' ((Get-SessionCount) -eq 1)
 Assert 'and it is the right one' (
@@ -273,8 +241,7 @@ Assert 'and it is the right one' (
 Invoke-Launcher $projA 'off'
 Assert 'last project going off clears everything' ((Get-SessionCount) -eq 0)
 
-# A path is not a filename. Colons and separators must not survive, or the
-# write silently becomes an NTFS alternate data stream and nothing appears.
+# A colon left in would turn the write into an NTFS alternate data stream.
 Invoke-Launcher $projA 'on'
 $name = @(Get-ChildItem -LiteralPath $sessions -File)[0].Name
 Assert 'session filename has no colon or backslash' (
@@ -282,8 +249,6 @@ Assert 'session filename has no colon or backslash' (
 Assert 'session filename is within the 255-char limit' ($name.Length -le 255)
 Invoke-Launcher $projA 'off'
 
-# Unset CLAUDE_PROJECT_DIR must degrade to a shared slot, never to a broken
-# command that leaves the glow permanently dark.
 $saved = $env:CLAUDE_PROJECT_DIR
 Remove-Item Env:\CLAUDE_PROJECT_DIR -ErrorAction SilentlyContinue
 & cmd.exe /c $L.Cmd 'on' 2>&1 | Out-Null
@@ -299,7 +264,6 @@ Invoke-Launcher 'x/../../escaped' 'on'
 Assert '  and cannot climb out of sessions\' (-not (Test-Path -LiteralPath (Join-Path $stateDir 'escaped')))
 Invoke-Launcher 'x/../../escaped' 'off'
 
-# --- session precision: two sessions in ONE project -------------------------
 Write-Host 'glow.cmd keyed on CLAUDE_CODE_SESSION_ID'
 function Invoke-Session {
     param([string] $SessionId, [string] $Action, [string] $Project = 'C:\same\repo', [string] $Cmd = $L.Cmd)
@@ -316,7 +280,6 @@ function Invoke-Session {
 
 Get-ChildItem -LiteralPath $sessions -File -EA SilentlyContinue | Remove-Item -Force
 
-# Same project for both: glow.cmd would once have given them a single slot.
 Invoke-Session 'sess-aaa' 'on'
 Invoke-Session 'sess-bbb' 'on'
 Assert 'two sessions in one project get two slots' ((Get-SessionCount) -eq 2)
@@ -327,9 +290,6 @@ Invoke-Session 'sess-ccc' 'off'
 Assert 'off clears the finished marker too' (
     -not (Test-Path (Join-Path $sessions 'sess-ccc.done')))
 
-# PermissionRequest and the permission_prompt notification both send "on" for
-# one dialog, seconds apart. Rewriting the marker reset its age below the grace:
-# the glow went dark, relit, and sounded twice.
 $repeat = Join-Path $sessions 'sess-rep'
 Invoke-Session 'sess-rep' 'on'
 [System.IO.File]::SetLastWriteTimeUtc($repeat, [DateTime]::UtcNow.AddSeconds(-30))
@@ -358,8 +318,6 @@ Assert 'and the survivor is the right session' (
 Invoke-Session 'sess-aaa' 'off'
 Assert 'last session going off clears everything' ((Get-SessionCount) -eq 0)
 
-# If the (undocumented) variable ever disappears, this must degrade to
-# per-project rather than to a screen that never lights up.
 Invoke-Session $null 'on' 'C:\some\project'
 Assert 'no session id degrades to the project' ((Get-SessionCount) -eq 1)
 Assert 'and that name is sanitised' (
@@ -369,13 +327,9 @@ Invoke-Session $null 'off' 'C:\some\project'
 Assert 'degraded path clears too' ((Get-SessionCount) -eq 0)
 
 $shBytes = [System.IO.File]::ReadAllBytes($L.Sh)
-# /bin/sh rejects a shebang line ending in CR, and this file is written from Windows.
 Assert 'glow.sh has LF line endings' (-not ($shBytes -contains [byte] 13))
 Assert 'glow.sh has no BOM' (-not ($shBytes[0] -eq 0xEF -and $shBytes[1] -eq 0xBB -and $shBytes[2] -eq 0xBF))
 
-# --- heartbeat ---------------------------------------------------------------
-# The settings window's health line reads when a hook last ran from this file.
-# Every action touches it, with a cmd builtin: no extra process.
 Write-Host 'glow.cmd touches heartbeat'
 $heartbeat = Join-Path $stateDir 'heartbeat'
 foreach ($action in 'on', 'done', 'off', 'end') {
@@ -387,13 +341,9 @@ foreach ($action in 'on', 'done', 'off', 'end') {
 Assert '  and it stays empty' ((Get-Item -LiteralPath $heartbeat).Length -eq 0)
 Invoke-Session 'sess-hb' 'off'
 
-# --- the project in the marker ---------------------------------------------
-# The waiting list names each session by its project, read from the marker's one
-# line. A project path is user data: it must reach the file unmangled, and the
-# marker must appear whatever the path holds, or that session never glows.
 Write-Host 'glow.cmd records the project'
 # %x% would vanish if cmd re-expanded the value, ^ if it re-parsed it, and ! if
-# it ran delayed expansion over it - which "set pd=%CLAUDE_PROJECT_DIR%" does.
+# it ran delayed expansion over it.
 $nasty = 'C:\t\a b & c (1) ! %x% ^y'
 Invoke-Session 'sess-proj' 'on' $nasty
 $marker = Join-Path $sessions 'sess-proj'
@@ -423,8 +373,7 @@ try {
     Assert '  and the heartbeat beside it'              (Test-Path -LiteralPath (Join-Path $oddDir 'heartbeat'))
 } finally { Remove-Item -LiteralPath $oddDir -Recurse -Force -ErrorAction SilentlyContinue }
 
-# glow.sh is the WSL twin. Git for Windows' sh runs it well enough to check the
-# marker; without one, skip.
+# glow.sh, through Git for Windows' sh when there is one.
 $sh = Get-Command sh -ErrorAction SilentlyContinue
 if ($sh) {
     $prevSid = $env:CLAUDE_CODE_SESSION_ID; $prevPd = $env:CLAUDE_PROJECT_DIR
@@ -453,9 +402,8 @@ if ($sh) {
 
 Remove-Item $stateDir -Recurse -Force -ErrorAction SilentlyContinue
 
-# --- self-heal --------------------------------------------------------------
-# A real Glow.exe beside a real launcher, as install leaves them, in a temp dir.
-# Only processes started from exes inside it are ever stopped.
+# A real Glow.exe beside a real launcher in a temp dir. Only processes started
+# from exes inside it are ever stopped.
 Write-Host 'self-heal'
 $heal     = Join-Path $env:TEMP "claude-glow-heal-$PID"
 $decoyDir = Join-Path $heal 'decoy'
@@ -467,9 +415,8 @@ $decoyExe = Join-Path $decoyDir 'Glow.exe'
 if (-not $healExe) { Write-Host '  FAIL could not compile Glow.cs' -ForegroundColor Red; exit 1 }
 Copy-Item -LiteralPath $healExe -Destination $decoyExe
 
-# The hook starts a short-lived "Glow.exe --ensure", which starts the real
-# overlay through WMI and exits; only the overlay counts. Matched on the exe
-# path the way Stop-GlowProcesses does, so 8.3 and long spellings agree.
+# The overlay, not a short-lived --ensure, matched by full path so 8.3 and long
+# spellings agree.
 function Get-Overlay {
     param([string] $Exe)
     $want = [System.IO.Path]::GetFullPath($Exe)
@@ -478,7 +425,6 @@ function Get-Overlay {
         [string]::Equals([System.IO.Path]::GetFullPath($_.ExecutablePath), $want, [StringComparison]::OrdinalIgnoreCase)
     } | ForEach-Object { Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue })
 }
-# Polls until a Glow.exe from $Exe is running, or the time is up.
 function Wait-Overlay {
     param([string] $Exe, [double] $Seconds = 3)
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
@@ -544,9 +490,8 @@ try {
     do { Start-Sleep -Milliseconds 200; $now = @(Get-Overlay $healExe) } while ($now.Count -gt 1 -and (Get-Date) -lt $deadline)
     Assert 'a running overlay is never duplicated' ($now.Count -eq 1 -and $now[0].Id -eq $up[0].Id)
 
-    # --- Stop-GlowProcesses: what install and uninstall run before touching
-    # the exe. The overlay is still up from above; add a --settings launch from
-    # the same exe, and a decoy: the same file name in another directory.
+    # The overlay from above, a --settings window from the same exe, and a
+    # decoy: the same exe name in another folder.
     Write-Host 'Stop-GlowProcesses'
     Start-Process -FilePath $healExe -ArgumentList '--settings', '-StateDir', ('"{0}"' -f $heal) | Out-Null
     $decoy = Start-Process -FilePath $decoyExe -ArgumentList '-StateDir', ('"{0}"' -f $decoyDir) -PassThru
@@ -564,8 +509,6 @@ try {
     }
 }
 
-# --- the icon ---------------------------------------------------------------
-# The Start menu entry and Task Manager show the exe's own icon.
 Write-Host 'icon'
 Add-Type -AssemblyName System.Drawing
 # Counts the ring's solid orange pixels and reads the centre's alpha.
@@ -587,7 +530,6 @@ $bmp.Dispose(); $ico.Dispose()
 Assert 'Glow.exe carries the orange ring' ($ring.Orange -gt 20)
 Assert '  with a clear centre'            ($ring.CentreAlpha -lt 40)
 
-# The toast's logo and the app id's icon: the same ring, as a 64 px PNG.
 Write-Host 'toast icon'
 $png = Join-Path $env:TEMP "claude-glow-png-$PID.png"
 try {
@@ -604,7 +546,6 @@ try {
     $bmp.Dispose(); $ms.Dispose()
 } finally { Remove-Item -LiteralPath $png -Force -ErrorAction SilentlyContinue }
 
-# --- shortcuts ---------------------------------------------------------------
 Write-Host 'shortcuts'
 $lnkPath = Join-Path $heal 'test.lnk'
 New-GlowShortcut -Path $lnkPath -Target $healExe -Arguments '--settings' `
@@ -618,10 +559,7 @@ Assert '  and the exe icon'     ($read.IconLocation -eq "$healExe,0")
 
 Remove-Item $heal -Recurse -Force -ErrorAction SilentlyContinue
 
-# --- StartupApproved ---------------------------------------------------------
-# Task Manager's "disabled" is this value, not the shortcut: a disabled entry
-# keeps its .lnk and silently never runs. Round-trip a scratch name only; the
-# real "Claude Code Glow.lnk" value is never touched here.
+# A scratch value name only; the real "Claude Code Glow.lnk" value is never touched.
 Write-Host 'StartupApproved'
 $approvedKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder'
 $scratch = "claude-glow-test-$PID.lnk"
@@ -638,10 +576,7 @@ try {
     if (-not $hadKey) { Remove-Item -LiteralPath $approvedKey -ErrorAction SilentlyContinue }
 }
 
-# --- toast registration -------------------------------------------------------
-# Windows shows toasts only for an app id it knows, and hands a clicked toast's
-# claude-glow: link to whatever the protocol key names. Everything here writes
-# under a scratch key; the real HKCU\Software\Classes entries are never touched.
+# Under a scratch key; the real HKCU\Software\Classes entries are never touched.
 Write-Host 'toast registration'
 # The defaults are the production keys, and must match what Glow.exe sends.
 function Get-ParamDefault {

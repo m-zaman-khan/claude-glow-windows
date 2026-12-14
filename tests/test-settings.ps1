@@ -1,19 +1,7 @@
 #Requires -Version 5.1
-<#
-  test-settings.ps1 - the settings window (Glow.exe --settings): it opens, stays
-  single-instance, never takes the overlay's mutex, idles at ~0% CPU, saves a
-  change through settings.ini, follows its type scale, exposes the six
-  Alerts chips and the "all channels off" warning, drives the colour picker
-  (palette, Esc, hex validation, the too-dark warning), and ends its process
-  when closed. Saves a PrintWindow screenshot to $env:TEMP\glow-settings.png.
-
-      powershell -ExecutionPolicy Bypass -File test-settings.ps1
-
-  Uses a throwaway state dir. Never touches %LOCALAPPDATA%\claude-glow, the real
-  Startup folder or StartupApproved, and starts no overlay (so nothing lights
-  the screen edges). It never turns a Sound or Toast chip on, so it plays no
-  sound and shows no toast; Toast is only ever switched off.
-#>
+# The settings window (Glow.exe --settings) on a throwaway state dir and profile:
+# single instance, idle CPU, settings.ini, type scale, alert chips, colour picker,
+# health line, Start with Windows. No overlay, no sound, no toast, no real install.
 $ErrorActionPreference = 'Stop'
 
 Add-Type -Namespace V -Name S -MemberDefinition @'
@@ -43,7 +31,6 @@ New-Item -ItemType Directory -Path (Join-Path $sd 'sessions') -Force | Out-Null
 $started = New-Object System.Collections.ArrayList
 
 try {
-    # ---------------------------------------------------------------- build
     . (Join-Path (Split-Path -Parent $PSScriptRoot) 'scripts\hooks-lib.ps1')
     $exe = Build-GlowExe -SourcePath (Join-Path (Split-Path -Parent $PSScriptRoot) 'src\Glow.cs') -OutputPath (Join-Path $tmp 'Glow.exe')
     $argLine = "--settings -StateDir `"$sd`""
@@ -56,8 +43,6 @@ try {
     $GS  = $asm.GetType('GlowSettings')
     $np  = [Reflection.BindingFlags]'NonPublic, Static'
 
-    # ------------------------------------------------------------ type scale
-    # Straight from the exe's own font set and palette .
     Write-Host 'type scale'
     $ni = [Reflection.BindingFlags]'NonPublic, Instance'
     $FontsT = $GS.GetNestedType('Fonts', [Reflection.BindingFlags]'NonPublic')
@@ -79,15 +64,13 @@ try {
     Assert 'dark: labels FAFAFA, hints D4D4D8'  ((Hex $dark 'Text') -eq 'FAFAFA' -and (Hex $dark 'Muted') -eq 'D4D4D8')
     Assert 'light: labels 18181B, hints 3F3F46' ((Hex $light 'Text') -eq '18181B' -and (Hex $light 'Muted') -eq '3F3F46')
 
-    # Nothing animates while the overlay is stopped and the preview isn't
-    # breathing, so the window should be fully idle for the CPU check. Toast
-    # starts on for answers, so the test can switch it off (never on).
+    # No pulse, so the window is fully idle for the CPU check. Toast starts on for
+    # answers so the test can switch it off, never on.
     Set-Content -LiteralPath (Join-Path $sd 'settings.ini') -Value 'pulse=false', 'toastDone=true' -Encoding ASCII
 
-    # A throwaway user profile for the health line: GlowHealth finds config dirs
-    # through USERPROFILE and CLAUDE_CONFIG_DIR, so the window is launched with
-    # those pointing here. The real .claude folders are never read or touched.
-    # .claude is wired; .claude-work is not (yet).
+    # A throwaway profile for the health line, through USERPROFILE and
+    # CLAUDE_CONFIG_DIR; the real .claude folders are never read. .claude is wired,
+    # .claude-work not yet.
     $prof = Join-Path $tmp 'profile'
     foreach ($d in '.claude', '.claude-work') { New-Item -ItemType Directory -Path (Join-Path $prof $d) -Force | Out-Null }
     Set-Content -LiteralPath (Join-Path $prof '.claude\settings.json') -Value '{"hooks":{"Notification":[{"command":"claude-glow\\glow.cmd on"}]}}' -Encoding ASCII
@@ -116,20 +99,17 @@ try {
         return [IntPtr]::Zero
     }
 
-    # ---------------------------------------------------------------- opens
     Write-Host 'window'
     $p = Start-Window
     $hwnd = Find-Window $p 3000
     Assert 'a window titled "Claude Code Glow" appears within 3 s' ($hwnd -ne [IntPtr]::Zero)
     if ($hwnd -eq [IntPtr]::Zero) { throw 'no window; nothing else can be checked' }
 
-    # ------------------------------------------------------- single instance
     $p2 = Start-Window
     Assert 'a second launch exits within 3 s'  ($p2.WaitForExit(3000))
     $windows = @(Get-Process | Where-Object { $_.Path -eq $exe -and $_.MainWindowTitle -eq 'Claude Code Glow' })
     Assert 'leaving exactly one window'        ($windows.Count -eq 1 -and $windows[0].Id -eq $p.Id)
 
-    # --------------------------------------------------- overlay mutex is free
     $name = $GP::OverlayMutexName($sd)
     $m = $null
     Assert 'the window does not hold the overlay mutex' (-not [Threading.Mutex]::TryOpenExisting($name, [ref]$m))
@@ -138,14 +118,12 @@ try {
     Assert 'an overlay starting now would acquire it'  $created
     $held.ReleaseMutex(); $held.Dispose()
 
-    # ------------------------------------------------------------------- idle
     Start-Sleep -Milliseconds 1000      # let the first paint and status read settle
     $p.Refresh(); $cpu0 = $p.TotalProcessorTime
     Start-Sleep -Seconds 5
     $p.Refresh(); $cpu = ($p.TotalProcessorTime - $cpu0).TotalMilliseconds
     Assert ("CPU over 5 s idle is under 100 ms ({0:N0} ms)" -f $cpu) ($cpu -lt 100)
 
-    # ------------------------------------------- a change goes to settings.ini
     # Through the toggle's MSAA default action - what a screen reader does - which
     # also proves each control is exposed by name, role and value. (PowerShell's
     # managed UIA client doesn't bridge MSAA; Narrator's native UIA does.)
@@ -214,9 +192,7 @@ try {
     $sh = Get-LogicalHeight $hwnd 'Start with Windows'
     Assert ("toggle rows are at least 54 px tall (pulse {0:N0}, start with Windows {1:N0})" -f $ph, $sh) ($ph -ge 54 -and $sh -ge 54)
 
-    # ---------------------------------------------------------------- alerts
-    # Six chips, each a check button named for its channel and kind. The ini
-    # starts with the defaults plus toastDone=true.
+    # The ini starts with the defaults plus toastDone=true.
     Write-Host 'alerts'
     $expect = [ordered]@{
         'Glow when Claude is blocked' = $true;  'Sound when Claude is blocked' = $false;  'Toast when Claude is blocked' = $false
@@ -258,7 +234,6 @@ try {
         Remove-Item -LiteralPath (Join-Path $sd 'preview') -ErrorAction SilentlyContinue
     }
 
-    # ---------------------------------------------------------- colour picker
     # Opened the way a screen reader would; Esc arrives as a key press, which
     # the window handles whichever of its controls it lands on.
     Write-Host 'colour picker'
@@ -350,7 +325,6 @@ try {
         Remove-Item -LiteralPath (Join-Path $sd 'preview') -ErrorAction SilentlyContinue
     }
 
-    # ----------------------------------------------------------- health line
     Write-Host 'health line'
     $health = Get-Accessible $hwnd 'Not wired:*'
     Assert 'an unwired folder is named, as static text' ($null -ne $health -and (Acc $health 'accRole') -eq 41)
@@ -362,7 +336,6 @@ try {
             $why -like ('*' + (Join-Path $prof '.claude-work') + ' * not wired*'))
     }
 
-    # -------------------------------------------------------------- screenshot
     $r = New-Object V.S+RECT
     [V.S]::GetWindowRect($hwnd, [ref]$r) | Out-Null
     $bmp = New-Object Drawing.Bitmap ([Math]::Max(1, $r.R - $r.L)), ([Math]::Max(1, $r.B - $r.T))
@@ -374,7 +347,6 @@ try {
     $bmp.Save($png, [Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
     Assert "PrintWindow screenshot saved to $png" ($printed -and (Test-Path -LiteralPath $png))
 
-    # ------------------------------------------------------------------ close
     [void]$p.CloseMainWindow()
     Assert 'closing the window ends its process' ($p.WaitForExit(3000))
 
@@ -393,7 +365,6 @@ try {
     [void]$p.CloseMainWindow()
     [void]$p.WaitForExit(3000)
 
-    # ----------------------------------------------------- Start with Windows
     # The real helpers, pointed at a scratch folder and a scratch registry key.
     Write-Host 'start with windows'
     $dir = Join-Path $tmp 'Startup'

@@ -1,14 +1,6 @@
-<#
-  Smoke-check for the overlay: starts it on a throwaway state directory,
-  confirms exactly one click-through window lands on each monitor at the right
-  physical pixels, reads the glow back off the screen in both colours, then
-  drives the settings file, preview, pulse, a monitor change and revival.
-
-      powershell -ExecutionPolicy Bypass -File test-overlay.ps1
-
-  Never touches the live overlay or %LOCALAPPDATA%\claude-glow: the mutex is
-  namespaced by state directory, so both can run at once.
-#>
+# The overlay on a throwaway state dir: four click-through strips per monitor at
+# the right physical pixels, the glow read back off the screen, settings, preview,
+# pulse, tray menu, --uri and revival. The live overlay can keep running.
 #Requires -Version 5.1
 $ErrorActionPreference = 'Stop'
 
@@ -38,7 +30,6 @@ Add-Type -Namespace V -Name W -MemberDefinition @'
 [V.W]::SetProcessDpiAwarenessContext([IntPtr]-4) | Out-Null
 Add-Type -AssemblyName System.Windows.Forms
 
-# Build and test the binary that actually ships.
 . (Join-Path (Split-Path -Parent $PSScriptRoot) 'scripts\hooks-lib.ps1')
 $overlay = Build-GlowExe -SourcePath (Join-Path (Split-Path -Parent $PSScriptRoot) 'src\Glow.cs') `
                          -OutputPath (Join-Path $env:TEMP "claude-glow-test-$PID.exe")
@@ -50,8 +41,6 @@ $fails   = 0
 function Assert { param([string]$N, [bool]$C)
     if ($C) { Write-Host "  ok   $N" } else { Write-Host "  FAIL $N" -ForegroundColor Red; $script:fails++ } }
 
-# Its own throwaway state directory, so a live overlay is neither disturbed nor
-# left with markers if this run is interrupted.
 $testState = Join-Path $env:TEMP "claude-glow-overlay-$PID"
 $sessions  = Join-Path $testState 'sessions'
 $flag      = Join-Path $testState 'glow'
@@ -69,9 +58,8 @@ Set-Settings "pulse=false`r`n"
 # Any normal start must clear a deliberate stop.
 New-Item -ItemType File -Path $stopped -Force | Out-Null
 
-# Grace off: this file is about geometry and pixels. When the glow is allowed to
-# appear is a timing question, and test-grace.ps1 owns it. Full intensity so the
-# colour checks hold whatever the wallpaper behind the band is.
+# Grace off: timing is test-grace.ps1's. Full intensity so the colour checks
+# hold over any wallpaper.
 $p = Start-Process $overlay -PassThru -WindowStyle Hidden -RedirectStandardError $err -RedirectStandardOutput $out `
      -ArgumentList '-GraceMs', '0', '-DoneTtlMs', '600000', '-Intensity', '1', '-StateDir', $testState
 Start-Sleep -Seconds 5
@@ -111,8 +99,6 @@ Write-Host 'overlay windows:'
 $found | ForEach-Object { Write-Host ("  {0}   {1},{2} {3}x{4}" -f $_.Ex, $_.X, $_.Y, $_.W, $_.H) }
 Write-Host ''
 
-# Four thin edge strips per monitor instead of one full-screen surface:
-# the middle of a full-screen overlay is transparent and never used.
 Assert "four strips per monitor ($($screens.Count) monitor(s))" ($found.Count -eq 4 * $screens.Count)
 $surface = 0; foreach ($f in $found) { $surface += $f.W * $f.H }
 $fullArea = 0; foreach ($s in $screens) { $fullArea += $s.Bounds.Width * $s.Bounds.Height }
@@ -143,8 +129,6 @@ function Get-EdgeSample {
     $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
     $w = [Math]::Min(400, $b.Width); $h = 24
     $x = $b.X + [int](($b.Width - $w) / 2)
-    # The bottom band shares space with the taskbar, which is also topmost. Only
-    # sampling the top edge is how that went unnoticed.
     $y = if ($Edge -eq 'Top') { $b.Y } else { $b.Y + $b.Height - $h }
     $bmp = New-Object System.Drawing.Bitmap $w, $h
     $g = [System.Drawing.Graphics]::FromImage($bmp)
@@ -161,8 +145,7 @@ function Get-EdgeSample {
 }
 
 # Euclidean RGB distance. "Lit" is distance from the dark baseline; "which
-# colour" is which expected colour the sample sits nearer to. Warmth (red minus
-# blue) used to stand in for both, and cannot see a blue glow at all.
+# colour" is which expected colour the sample sits nearer to.
 function Get-Rgb([string] $hex) {
     $c = [System.Drawing.ColorTranslator]::FromHtml($hex); [pscustomobject] @{ R = $c.R; G = $c.G; B = $c.B } }
 function Get-Distance($a, $b) {
@@ -214,9 +197,6 @@ Write-Host ''
 Assert 'bottom band is visible, not hidden behind the taskbar' (Test-Lit $bDuring $bBefore)
 Assert 'bottom band clears too' (Test-Dark $bAfter $bBefore)
 
-# Two concurrent sessions. The bug this guards: one session finishing a tool
-# call used to delete the single shared flag and drop the other session's
-# request for attention on the floor.
 Get-ChildItem -LiteralPath $sessions -File -EA SilentlyContinue | Remove-Item -Force -EA SilentlyContinue
 
 New-Item -ItemType File -Path (Join-Path $sessions 'C_code_project-alpha') -Force | Out-Null
@@ -233,7 +213,7 @@ Start-Sleep -Seconds 2
 $noneWaiting = Get-EdgeSample
 
 Write-Host ('two sessions waiting  ' + (Format-Sample $twoWaiting $before))
-Write-Host ('one clears, one waits ' + (Format-Sample $oneWaiting $before) + '   <- used to go dark here')
+Write-Host ('one clears, one waits ' + (Format-Sample $oneWaiting $before))
 Write-Host ('both cleared          ' + (Format-Sample $noneWaiting $before))
 Write-Host ''
 
@@ -363,8 +343,8 @@ Remove-Item -LiteralPath $preview -Force -ErrorAction SilentlyContinue
 
 Write-Host ''
 Write-Host '=== tray Show on screen is a 3 s preview, not a flag ==='
-# A flag stays until Dismiss all, and one written while paused lit the screen
-# indefinitely the moment the pause ended.
+# Not a flag: a flag stays until Dismiss all, and one written while paused would
+# light the screen when the pause ends.
 $before = Get-EdgeSample
 [V.W]::PostMessage($owner, 0x0111, [IntPtr] 100, [IntPtr]::Zero) | Out-Null   # WM_COMMAND, CMD_TEST
 Start-Sleep -Milliseconds 800
@@ -513,7 +493,7 @@ if ($menu -ne [IntPtr]::Zero) {
     $want = @("Claude Code Glow $mid Running $mid 2 waiting", '', 'Waiting now', 'claude-glow-windows', 'ledger-sync', '',
               'Settings', 'Show on screen', 'Pause for 1 hour', 'Dismiss all', 'Open log', '', 'Exit')
     $texts = @($items | ForEach-Object { ($_.Text -split "`t")[0] })
-    Assert 'header, waiting rows (blocked first), actions and Exit, as the mockup' (($texts -join '|') -eq ($want -join '|'))
+    Assert 'header, waiting rows (blocked first), actions and Exit' (($texts -join '|') -eq ($want -join '|'))
     Assert 'each row ends in a tab and its age' (($items[3].Text -match "`t\d+s$") -and ($items[4].Text -match "`t\d+s$"))
     $iconAt = 0, 3, 4, 6, 7, 8, 9, 10, 12
     Assert 'the header, the rows and every action carry a bitmap' (@($iconAt | Where-Object { $items.Count -gt $_ -and $items[$_].Icon }).Count -eq $iconAt.Count)

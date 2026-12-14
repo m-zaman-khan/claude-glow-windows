@@ -1,12 +1,7 @@
 #Requires -Version 5.1
-<#
-  test-jump.ps1 - finding and raising a session's window.
-
-  Opens a console and a window of its own, describes each as a Claude Code
-  session, and checks GlowJump finds the right window: the console path for a
-  CLI session, the parent walk for everything else. Never touches real
-  sessions, the real install or Claude Code's own files. Needs a desktop.
-#>
+# GlowJump against a console and a window of its own: the console path for a CLI
+# session, the parent walk for the rest, and raising the window. Never touches
+# real sessions or the install. Needs a desktop.
 $ErrorActionPreference = 'Stop'
 $here = Join-Path (Split-Path -Parent $PSScriptRoot) 'src'
 Add-Type -Path (Join-Path $here 'GlowShared.cs'), (Join-Path $here 'GlowJump.cs') -ReferencedAssemblies System.Drawing
