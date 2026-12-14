@@ -4,7 +4,7 @@
 
 Please report security problems privately through GitHub's **Report a vulnerability** button on the repository's [Security tab](https://github.com/m-zaman-khan/claude-glow-windows/security), not in a public issue. Include the steps to reproduce it and the Windows and Claude Code versions you used. You'll get an answer within a week.
 
-Only the latest version on `main` gets fixes. Updating means running the installer again.
+Only the latest release gets fixes. Updating means running the installer again.
 
 ## What the installer changes
 

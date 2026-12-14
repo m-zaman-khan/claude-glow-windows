@@ -58,6 +58,19 @@ CI (`.github/workflows/ci.yml`) runs on `windows-latest`. The hook and shared te
 - **Logs and toasts** name sessions by project folder only, never by session title.
 - **Commit messages**: a short imperative subject, a blank line, then `-` bullets saying what changed and why.
 
+## Releasing
+
+1. Bump `GlowVersion.Text` in `src/GlowShared.cs`, following [Semantic Versioning](https://semver.org/).
+2. Add a section for that version at the top of `CHANGELOG.md`. `test-hooks.ps1` fails until the two agree.
+3. Commit, then tag and push: `git tag -a v1.2.3 -m "Claude Code Glow 1.2.3"` and `git push origin main v1.2.3`.
+
+The release workflow then:
+
+- checks that the tag matches the code;
+- publishes the GitHub release, with that version's changelog section as its notes.
+
+The one-line install picks up the new release from then on.
+
 ## Pull requests
 
 1. Fork, then branch from `main`.

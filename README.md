@@ -1,5 +1,9 @@
 # Claude Code Glow for Windows
 
+[![Release](https://img.shields.io/github/v/release/m-zaman-khan/claude-glow-windows)](https://github.com/m-zaman-khan/claude-glow-windows/releases/latest)
+[![CI](https://github.com/m-zaman-khan/claude-glow-windows/actions/workflows/ci.yml/badge.svg)](https://github.com/m-zaman-khan/claude-glow-windows/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+
 An ambient glow on your screen edges that tells you when Claude Code is waiting on you.
 
 <p align="center">
@@ -78,6 +82,7 @@ You don't need to restart Claude Code. It reloads its hooks on its own, in the t
 | `-NoAutoStart` | Don't start with Windows |
 | `-Wsl` | Also wire Claude Code inside your default WSL distro. The overlay stays on Windows. |
 | `-WslDistro <name>` | Wire that distro instead of the default |
+| `-Version <x.y.z>` | Install that release instead of the latest |
 
 **From a clone**
 
@@ -94,7 +99,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
 - Registers toasts (an app id and a `claude-glow:` link) under `HKCU`.
 - Adds a Start menu entry, a Startup shortcut, and an entry in Windows Settings › Apps so you can uninstall it like any app.
 
-It is safe to re-run, and re-running it is how you update; your settings are kept. [SECURITY.md](SECURITY.md) lists every file and registry key it touches.
+It is safe to re-run, and re-running it is how you update: it installs the latest release and keeps your settings. [SECURITY.md](SECURITY.md) lists every file and registry key it touches.
 
 ## Using it
 
