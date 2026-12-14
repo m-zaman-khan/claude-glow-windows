@@ -10,3 +10,6 @@ out.txt
 .impeccable/
 .superpowers/
 docs/
+
+# Local browser automation output
+.playwright-mcp/

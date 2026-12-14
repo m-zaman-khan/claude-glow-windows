@@ -2,10 +2,20 @@
 
 An ambient glow on your screen edges that tells you when Claude Code is waiting on you.
 
-- **Orange** while Claude is blocked on you: a permission prompt, an `AskUserQuestion`, or an MCP elicitation dialog. It stays until you deal with it.
-- **Blue** for a few seconds when a turn finishes and an answer is ready.
+<p align="center">
+  <img src="assets/hero.svg" width="100%" alt="A desktop with a terminal running Claude Code. When Claude asks for permission the screen edges glow orange and pulse slowly; after the answer the glow fades, and when Claude finishes the edges glow blue for a moment.">
+</p>
 
-Work in another window and still know the moment Claude needs you: no taskbar flashing, no context switch. Each kind of wait can also play a sound or show a Windows toast, and clicking a waiting session brings its window to the front.
+- **Orange** while Claude needs you: a permission prompt, a question, or an MCP server asking you something. It stays until you deal with it.
+- **Blue** for a few seconds when Claude has finished and its answer is ready.
+
+Work in another window and still know the moment Claude needs you: no taskbar flashing, no context switch. Each moment can also play a sound or show a Windows notification, and clicking a waiting session brings its window to the front.
+
+**See it for real:** [a 17-second screen recording](assets/demo.webm) of the actual overlay, and a real screenshot:
+
+<p align="center">
+  <img src="assets/glow-needs-you.png" width="100%" alt="A real screenshot: Claude Code asks for permission in a terminal and every edge of the screen glows orange.">
+</p>
 
 A Windows port of [noahkirsch/Claude-Code-Glow](https://github.com/noahkirsch/Claude-Code-Glow), which does the same on macOS.
 
@@ -82,6 +92,17 @@ It is safe to re-run, and re-running it is how you update; your settings are kep
 ## Using it
 
 Type **glow** in Start to open **Claude Code Glow**.
+
+<table>
+  <tr>
+    <td><img src="assets/settings-dark.png" alt="The settings window in dark mode: status On, a live preview, two sessions waiting, and one box each for when Claude needs you and when Claude has finished."></td>
+    <td><img src="assets/settings-light.png" alt="The same settings window in light mode."></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>Dark, on frosted glass</sub></td>
+    <td align="center"><sub>Light</sub></td>
+  </tr>
+</table>
 
 On the left:
 

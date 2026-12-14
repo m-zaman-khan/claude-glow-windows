@@ -1,0 +1,154 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" width="1280" height="720" role="img" aria-labelledby="t d">
+  <title id="t">Claude Code Glow</title>
+  <desc id="d">A Windows desktop. Claude Code asks for permission in a terminal and the screen edges glow orange with a slow pulse. After the answer the glow fades, and when Claude finishes the edges glow blue for a moment.</desc>
+  <defs>
+    <linearGradient id="wall" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#12141a"/>
+      <stop offset=".55" stop-color="#181b24"/>
+      <stop offset="1" stop-color="#20202a"/>
+    </linearGradient>
+    <linearGradient id="wallLift" x1="1" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2a3550" stop-opacity=".35"/>
+      <stop offset=".5" stop-color="#2a3550" stop-opacity="0"/>
+    </linearGradient>
+    <!-- The overlay's falloff: full intensity (0.55) at the edge, 30% of it at 45%, nothing at the end. -->
+    <linearGradient id="oT" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FF7300" stop-opacity=".55"/><stop offset=".45" stop-color="#FF7300" stop-opacity=".165"/><stop offset="1" stop-color="#FF7300" stop-opacity="0"/></linearGradient>
+    <linearGradient id="oB" x1="0" y1="1" x2="0" y2="0"><stop offset="0" stop-color="#FF7300" stop-opacity=".55"/><stop offset=".45" stop-color="#FF7300" stop-opacity=".165"/><stop offset="1" stop-color="#FF7300" stop-opacity="0"/></linearGradient>
+    <linearGradient id="oL" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#FF7300" stop-opacity=".55"/><stop offset=".45" stop-color="#FF7300" stop-opacity=".165"/><stop offset="1" stop-color="#FF7300" stop-opacity="0"/></linearGradient>
+    <linearGradient id="oR" x1="1" y1="0" x2="0" y2="0"><stop offset="0" stop-color="#FF7300" stop-opacity=".55"/><stop offset=".45" stop-color="#FF7300" stop-opacity=".165"/><stop offset="1" stop-color="#FF7300" stop-opacity="0"/></linearGradient>
+    <linearGradient id="bT" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3D9BFF" stop-opacity=".55"/><stop offset=".45" stop-color="#3D9BFF" stop-opacity=".165"/><stop offset="1" stop-color="#3D9BFF" stop-opacity="0"/></linearGradient>
+    <linearGradient id="bB" x1="0" y1="1" x2="0" y2="0"><stop offset="0" stop-color="#3D9BFF" stop-opacity=".55"/><stop offset=".45" stop-color="#3D9BFF" stop-opacity=".165"/><stop offset="1" stop-color="#3D9BFF" stop-opacity="0"/></linearGradient>
+    <linearGradient id="bL" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#3D9BFF" stop-opacity=".55"/><stop offset=".45" stop-color="#3D9BFF" stop-opacity=".165"/><stop offset="1" stop-color="#3D9BFF" stop-opacity="0"/></linearGradient>
+    <linearGradient id="bR" x1="1" y1="0" x2="0" y2="0"><stop offset="0" stop-color="#3D9BFF" stop-opacity=".55"/><stop offset=".45" stop-color="#3D9BFF" stop-opacity=".165"/><stop offset="1" stop-color="#3D9BFF" stop-opacity="0"/></linearGradient>
+    <filter id="lift" x="-10%" y="-10%" width="120%" height="130%">
+      <feDropShadow dx="0" dy="18" stdDeviation="22" flood-color="#000" flood-opacity=".45"/>
+    </filter>
+  </defs>
+
+  <style>
+    .ui   { font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif; }
+    .mono { font-family: "Cascadia Mono", "Cascadia Code", Consolas, "SF Mono", Menlo, monospace; font-size: 17px; }
+    .t1 { fill: #e4e4e7; } .t2 { fill: #a1a1aa; } .t3 { fill: #71717a; }
+    .acc { fill: #E0782F; } .ok { fill: #4ade80; }
+
+    /* 14 s loop. Unanimated, the picture holds the "needs you" moment. */
+    .loop { animation-duration: 14s; animation-iteration-count: infinite; animation-timing-function: linear; animation-delay: -0.9s; }
+    #ask     { animation-name: ask; }
+    #yes     { animation-name: yes; opacity: 0; }
+    #fixed   { animation-name: fixed; opacity: 0; }
+    #done    { animation-name: done; opacity: 0; }
+    #orange  { animation-name: orange; }
+    #blue    { animation-name: blue; opacity: 0; }
+    #trayO   { animation-name: orange-tray; }
+    #trayB   { animation-name: blue-tray; opacity: 0; }
+
+    @keyframes ask    { 0%, 8.5% { opacity: 0 } 10.7%, 48.6% { opacity: 1 } 50%, 100% { opacity: 0 } }
+    @keyframes yes    { 0%, 44.3% { opacity: 0 } 45.1%, 49% { opacity: 1 } 50%, 100% { opacity: 0 } }
+    @keyframes fixed  { 0%, 53.5% { opacity: 0 } 55.5%, 95% { opacity: 1 } 98%, 100% { opacity: 0 } }
+    @keyframes done   { 0%, 63.5% { opacity: 0 } 65.5%, 95% { opacity: 1 } 98%, 100% { opacity: 0 } }
+    /* The overlay's own timing: a 180 ms fade in, a 4 s cosine breath between half and full, a 180 ms fade out. */
+    @keyframes orange {
+      0%, 12.9% { opacity: 0 }
+      14.2% { opacity: 1; animation-timing-function: ease-in-out }
+      28.5% { opacity: .5; animation-timing-function: ease-in-out }
+      42.8% { opacity: 1; animation-timing-function: ease-in }
+      48.6% { opacity: .82 }
+      49.9%, 100% { opacity: 0 }
+    }
+    @keyframes orange-tray { 0%, 12.9% { opacity: 0 } 14%, 48.6% { opacity: 1 } 50%, 100% { opacity: 0 } }
+    @keyframes blue      { 0%, 65.7% { opacity: 0 } 67%, 82.9% { opacity: 1 } 84.2%, 100% { opacity: 0 } }
+    @keyframes blue-tray { 0%, 65.7% { opacity: 0 } 66.5%, 82.9% { opacity: 1 } 84.2%, 100% { opacity: 0 } }
+
+    @media (prefers-reduced-motion: reduce) {
+      .loop { animation: none; }
+    }
+  </style>
+
+  <!-- Desktop -->
+  <rect width="1280" height="720" fill="url(#wall)"/>
+  <rect width="1280" height="720" fill="url(#wallLift)"/>
+
+  <!-- An editor behind, out of focus -->
+  <g opacity=".5">
+    <rect x="70" y="70" width="560" height="430" rx="10" fill="#1b1d24" stroke="#ffffff" stroke-opacity=".06"/>
+    <rect x="70" y="70" width="560" height="34" rx="10" fill="#22242c"/>
+    <rect x="70" y="94" width="560" height="10" fill="#22242c"/>
+    <rect x="70" y="104" width="150" height="396" fill="#1f2128"/>
+    <g fill="#3f3f46">
+      <rect x="92" y="124" width="90" height="7" rx="3.5"/><rect x="104" y="142" width="78" height="7" rx="3.5"/>
+      <rect x="104" y="160" width="62" height="7" rx="3.5"/><rect x="92" y="178" width="84" height="7" rx="3.5"/>
+      <rect x="244" y="128" width="210" height="7" rx="3.5"/><rect x="264" y="148" width="280" height="7" rx="3.5"/>
+      <rect x="264" y="168" width="190" height="7" rx="3.5"/><rect x="284" y="188" width="240" height="7" rx="3.5"/>
+      <rect x="264" y="208" width="120" height="7" rx="3.5"/><rect x="244" y="228" width="60" height="7" rx="3.5"/>
+      <rect x="244" y="260" width="300" height="7" rx="3.5"/><rect x="264" y="280" width="220" height="7" rx="3.5"/>
+    </g>
+  </g>
+
+  <g id="term">
+<!-- Terminal running Claude Code -->
+    <g filter="url(#lift)">
+      <rect x="352" y="118" width="820" height="470" rx="10" fill="#0e0e12" fill-opacity=".96" stroke="#ffffff" stroke-opacity=".08"/>
+    </g>
+    <path d="M352 128a10 10 0 0 1 10-10h800a10 10 0 0 1 10 10v28H352z" fill="#18181d"/>
+    <rect x="364" y="124" width="236" height="32" rx="7" fill="#0e0e12"/>
+    <text x="384" y="145" class="ui t1" font-size="13">claude</text>
+    <text x="432" y="145" class="ui t3" font-size="13">checkout-api</text>
+    <g stroke="#a1a1aa" stroke-width="1.2" fill="none">
+      <path d="M1078 138h10"/><rect x="1108" y="133" width="10" height="10" rx="1.5"/><path d="M1140 133l10 10M1150 133l-10 10"/>
+    </g>
+  
+    <g class="mono">
+      <text x="384" y="196"><tspan class="acc">&gt;</tspan><tspan class="t1"> Run the tests and fix anything that fails</tspan></text>
+      <text x="384" y="236"><tspan class="t1">●</tspan><tspan class="t1" font-weight="600"> Bash</tspan><tspan class="t2">(npm test)</tspan></text>
+      <text x="404" y="262" class="t2">└  214 passed, <tspan fill="#f87171">2 failed</tspan></text>
+  
+      <!-- The permission prompt: what makes the edges light up -->
+      <g id="ask" class="loop">
+        <rect x="384" y="290" width="756" height="196" rx="8" fill="none" stroke="#E0782F" stroke-opacity=".55"/>
+        <text x="404" y="324" class="t1" font-weight="600">Bash command</text>
+        <text x="420" y="354" class="t2">npm test -- --update-snapshots</text>
+        <text x="404" y="394" class="t1">Do you want to proceed?</text>
+        <text x="404" y="428" class="acc">❯ 1. Yes</text>
+        <text x="404" y="458" class="t2" xml:space="preserve" style="white-space:pre">  2. No, tell Claude what to do instead</text>
+        <rect id="yes" class="loop" x="398" y="410" width="150" height="26" rx="4" fill="#E0782F" fill-opacity=".22"/>
+      </g>
+  
+      <text id="fixed" class="loop" x="384" y="306"><tspan class="t1">●</tspan><tspan class="t1"> Fixed 2 failing tests in </tspan><tspan class="t2">cart.test.ts</tspan></text>
+      <text id="done" class="loop" x="384" y="346"><tspan class="acc">✻</tspan><tspan class="t1"> Done. </tspan><tspan class="ok">All 216 tests pass.</tspan></text>
+    </g>
+  </g>
+
+  <!-- Taskbar -->
+  <rect y="672" width="1280" height="48" fill="#1c1c21" fill-opacity=".92"/>
+  <rect y="672" width="1280" height="1" fill="#ffffff" fill-opacity=".07"/>
+  <g>
+    <rect x="560" y="680" width="32" height="32" rx="6" fill="#ffffff" fill-opacity=".06"/>
+    <g fill="#d4d4d8"><rect x="568" y="688" width="7" height="7" rx="2"/><rect x="577" y="688" width="7" height="7" rx="2"/><rect x="568" y="697" width="7" height="7" rx="2"/><rect x="577" y="697" width="7" height="7" rx="2"/></g>
+    <rect x="602" y="680" width="32" height="32" rx="6" fill="#ffffff" fill-opacity=".06"/>
+    <rect x="610" y="689" width="16" height="14" rx="2" fill="none" stroke="#d4d4d8" stroke-width="1.4"/>
+    <path d="M613 694l3 2-3 2" fill="none" stroke="#d4d4d8" stroke-width="1.4"/>
+    <rect x="612" y="709" width="12" height="2" rx="1" fill="#d4d4d8"/>
+    <rect x="644" y="680" width="32" height="32" rx="6" fill="#ffffff" fill-opacity=".06"/>
+    <rect x="652" y="689" width="16" height="13" rx="2" fill="#3b82f6" fill-opacity=".75"/>
+    <rect x="686" y="680" width="32" height="32" rx="6" fill="#ffffff" fill-opacity=".06"/>
+    <circle cx="702" cy="696" r="7" fill="none" stroke="#a1a1aa" stroke-width="1.6"/>
+  </g>
+  <!-- The tray ring: its centre fills while a session waits -->
+  <g>
+    <circle cx="1136" cy="696" r="7" fill="none" stroke="#E0782F" stroke-width="2.4"/>
+    <circle id="trayO" class="loop" cx="1136" cy="696" r="3.4" fill="#FF7300"/>
+    <circle id="trayB" class="loop" cx="1136" cy="696" r="3.4" fill="#3D9BFF"/>
+    <text x="1232" y="692" class="ui t1" font-size="12" text-anchor="end">10:42</text>
+    <text x="1232" y="708" class="ui t2" font-size="12" text-anchor="end">14/12/2026</text>
+  </g>
+
+  <!-- The glow, over everything, taskbar included, as the real edge strips are -->
+  <g id="orange" class="loop">
+    <rect width="1280" height="38" fill="url(#oT)"/><rect y="682" width="1280" height="38" fill="url(#oB)"/>
+    <rect width="38" height="720" fill="url(#oL)"/><rect x="1242" width="38" height="720" fill="url(#oR)"/>
+  </g>
+  <g id="blue" class="loop">
+    <rect width="1280" height="38" fill="url(#bT)"/><rect y="682" width="1280" height="38" fill="url(#bB)"/>
+    <rect width="38" height="720" fill="url(#bL)"/><rect x="1242" width="38" height="720" fill="url(#bR)"/>
+  </g>
+</svg>
