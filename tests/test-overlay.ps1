@@ -511,7 +511,7 @@ Assert 'overlay alive after the menu' (-not $p.HasExited)
 
 Write-Host ''
 Write-Host '=== --uri: a toast click for a session that cannot be found opens the window ==='
-$psi = New-Object Diagnostics.ProcessStartInfo $overlay, "--uri `"claude-glow:jump?session=no-such-session`" -StateDir `"$testState`""
+$psi = New-Object Diagnostics.ProcessStartInfo $overlay, "-StateDir `"$testState`" --uri `"claude-glow:jump?session=no-such-session`""
 $psi.UseShellExecute = $false
 $u = [Diagnostics.Process]::Start($psi)
 $uExited = $u.WaitForExit(10000)
