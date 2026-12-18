@@ -163,7 +163,7 @@ Remove-Item (Join-Path $sess 'unknown-sess') -Force
 Start-Sleep -Seconds 1
 
 Write-Host ''
-Write-Host '=== away: a finished turn that glowed unseen glows again on return ==='
+Write-Host '=== away: a finished turn stays lit until you are back ==='
 # Lock and unlock, as the session notifications the overlay registers for.
 Add-Type -Namespace A -Name W -MemberDefinition @'
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern System.IntPtr FindWindowEx(System.IntPtr parent, System.IntPtr after, string cls, string title);
@@ -184,11 +184,11 @@ New-Item -ItemType File -Path $away -Force | Out-Null
 Start-Sleep -Seconds 3
 Assert 'while away it still glows'                      (Test-Lit)
 Start-Sleep -Seconds 3.5
-Assert 'and fades after its TTL'                        (Test-Dark)
-Assert 'but its marker is kept, not swept'              (Test-Path $away)
+Assert 'and stays lit past its TTL while you are away'  (Test-Lit)
+Assert 'its marker is kept, not swept'                  (Test-Path $away)
 Send-Session 8                                             # WTS_SESSION_UNLOCK
 Start-Sleep -Seconds 1
-Assert 'back: it glows again'                           (Test-Lit)
+Assert 'back: still lit'                                (Test-Lit)
 Assert 'logged "back    re-showing 1 finished turn(s)"' ((Get-LogCount 'back    re-showing 1 finished turn(s)') -eq 1)
 Start-Sleep -Seconds 4
 Assert 'for one TTL, then dark'                         (Test-Dark)
@@ -332,6 +332,32 @@ if ($strip -ne [IntPtr]::Zero) {
     $p.Refresh()
     Assert 'the overlay survives it' (-not $p.HasExited)
 }
+
+Write-Host ''
+Write-Host '=== nobody there: a finished turn stays lit until a key or the mouse ==='
+# The default rule, with no -AwayTestMs: no input since it lit means nobody saw
+# it. Moving the mouse during these few seconds counts as being there.
+Stop-Process -Id $p.Id -Force; [void]$p.WaitForExit(3000)
+Get-ChildItem -LiteralPath $sess -File | Remove-Item -Force
+try {
+    $env:USERPROFILE = $prof
+    $p = Start-Process $exe -PassThru -WindowStyle Hidden -ArgumentList '-GraceMs','2000','-DoneTtlMs','3000','-StateDir',$state,'-ToastAppId',$toastId
+} finally { $env:USERPROFILE = $savedProfile }
+Start-Sleep -Seconds 2.5
+Add-Type -Namespace K -Name B -MemberDefinition '[DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, System.UIntPtr extra);'
+$idle = Join-Path $sess 'idle.done'
+New-Item -ItemType File -Path $idle -Force | Out-Null
+Start-Sleep -Seconds 3
+Assert 'it lights after the grace'                      (Test-Lit)
+Start-Sleep -Seconds 3.5
+Assert 'with no key or mouse since, it stays lit'       (Test-Lit)
+Assert 'and its marker is kept'                         (Test-Path $idle)
+[K.B]::keybd_event(0x10, 0, 0, [UIntPtr]::Zero); [K.B]::keybd_event(0x10, 0, 2, [UIntPtr]::Zero)   # Shift: someone is back
+Start-Sleep -Seconds 1
+Assert 'a key press: still lit, for one more TTL'       (Test-Lit)
+Start-Sleep -Seconds 3.5
+Assert 'then dark'                                      (Test-Dark)
+Assert 'and swept'                                      (-not (Test-Path $idle))
 
 } finally {
     if ($p) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }

@@ -57,25 +57,36 @@ Write-Host 'running a real claude -p session...'
 
 $job = Start-Job -ScriptBlock { param($exe) & $exe -p 'Reply with exactly: ok' 2>&1 | Out-String } -ArgumentList $claude
 
+Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class E2EInput { [StructLayout(LayoutKind.Sequential)] struct L { public uint cbSize, dwTime; } [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref L p); [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra); public static double IdleSeconds() { L l = new L(); l.cbSize = 8; GetLastInputInfo(ref l); return unchecked((uint)Environment.TickCount - l.dwTime) / 1000.0; } }'
 $t0 = Get-Date
-$markerAt = $null; $litAt = $null; $darkAt = $null; $markerGone = $null
+$markerAt = $null; $litAt = $null
 while (((Get-Date) - $t0).TotalSeconds -lt 90) {
     $el  = ((Get-Date) - $t0).TotalSeconds
     $any = @(Get-ChildItem $sess -File -ErrorAction SilentlyContinue)
     $lit = (Get-Shift (Get-EdgeColour) $base) -gt 12
-    if (-not $markerAt   -and $any.Count)              { $markerAt = $el }
-    if (-not $litAt      -and $lit)                    { $litAt = $el }
-    if ($litAt -and -not $darkAt -and -not $lit)       { $darkAt = $el }
-    if ($markerAt -and -not $markerGone -and -not $any.Count) { $markerGone = $el }
-    if ($darkAt) { break }
+    if (-not $markerAt -and $any.Count) { $markerAt = $el }
+    if (-not $litAt    -and $lit)       { $litAt = $el }
+    if ($litAt -and ($el - $litAt) -gt 8) { break }      # well past its 5 s, with nobody at the keys
     Start-Sleep -Milliseconds 300
 }
 Remove-Job $job -Force -ErrorAction SilentlyContinue
+$heldLit = [bool]$litAt -and (Get-Shift (Get-EdgeColour) $base) -gt 12
+$idle = [E2EInput]::IdleSeconds()
+
+# Someone is back: a key press gives it one more TTL, then it goes.
+[E2EInput]::keybd_event(0x10, 0, 0, [UIntPtr]::Zero); [E2EInput]::keybd_event(0x10, 0, 2, [UIntPtr]::Zero)
+$back = Get-Date; $darkAfter = $null
+while (((Get-Date) - $back).TotalSeconds -lt 15) {
+    if ((Get-Shift (Get-EdgeColour) $base) -le 12) { $darkAfter = ((Get-Date) - $back).TotalSeconds; break }
+    Start-Sleep -Milliseconds 300
+}
+Start-Sleep -Seconds 1.5
+$markerGone = @(Get-ChildItem $sess -Filter *.done -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -ge $testStart }).Count -eq 0
 
 Write-Host ''
-Write-Host ("  hook wrote a marker at  {0}" -f $(if ($markerAt) { '{0:N1}s' -f $markerAt } else { 'never' }))
-Write-Host ("  screen lit at           {0}" -f $(if ($litAt)    { '{0:N1}s' -f $litAt }    else { 'never' }))
-Write-Host ("  went dark at            {0}" -f $(if ($darkAt)   { '{0:N1}s' -f $darkAt }   else { 'never' }))
+Write-Host ("  hook wrote a marker at  {0}" -f $(if ($markerAt)  { '{0:N1}s' -f $markerAt }  else { 'never' }))
+Write-Host ("  screen lit at           {0}" -f $(if ($litAt)     { '{0:N1}s' -f $litAt }     else { 'never' }))
+Write-Host ("  dark after a key press  {0}" -f $(if ($darkAfter) { '{0:N1}s' -f $darkAfter } else { 'never' }))
 Write-Host ''
 
 Assert 'a real session fires the Stop hook'   ($null -ne $markerAt)
@@ -85,18 +96,13 @@ if ($markerAt -and $litAt) {
     Assert 'after the grace, not instantly'   (($litAt - $markerAt) -gt 2.0)
     Assert 'and not much later than that'     (($litAt - $markerAt) -lt 7.0)
 }
-if ($litAt -and $darkAt) {
-    Assert 'it expires by itself'             (($darkAt - $litAt) -gt 3.0 -and ($darkAt - $litAt) -lt 12.0)
-}
-# While you are away (locked, or 2 minutes without input) the overlay keeps spent
-# finished-turn markers to re-show later, so an unattended run keeps it.
-Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class E2EIdle { [StructLayout(LayoutKind.Sequential)] struct L { public uint cbSize, dwTime; } [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref L p); public static double Seconds() { L l = new L(); l.cbSize = 8; GetLastInputInfo(ref l); return unchecked((uint)Environment.TickCount - l.dwTime) / 1000.0; } }'
-$idle = [E2EIdle]::Seconds()
-if ($null -eq $markerGone -and $idle -ge 120) {
-    Write-Host ("  skip the spent marker is kept: no input for {0:N0}s, so you count as away and it will be re-shown when you are back" -f $idle) -ForegroundColor Yellow
+if ($idle -ge 8) {
+    Assert 'with nobody at the keyboard, it stays lit past its 5 s' $heldLit
 } else {
-    Assert 'the spent marker is cleaned up'   ($null -ne $markerGone)
+    Write-Host ("  skip the hold check: the keyboard or mouse was used {0:N0}s ago" -f $idle) -ForegroundColor Yellow
 }
+Assert 'a key press: it goes after one more 5 s'  ($null -ne $darkAfter -and $darkAfter -gt 2 -and $darkAfter -lt 10)
+Assert 'and its marker is cleaned up'             $markerGone
 
 # Kill the overlay as a crash would (no "stopped") and let a real session's hooks
 # revive it. It must outlive the session, whose process tree may be cleaned up.
@@ -122,7 +128,7 @@ Assert 'an overlay is running after the session has exited'          $revived
 # Leave things as found.
 if (-not $revived) { Start-Process -FilePath $exe }
 
-# Our own finished-turn markers would be kept while you are away and re-shown.
+# The revived session's finished turn is ours too; nobody needs to see it.
 Get-ChildItem $sess -Filter *.done -File -ErrorAction SilentlyContinue |
     Where-Object { $_.LastWriteTime -ge $testStart } | Remove-Item -Force -ErrorAction SilentlyContinue
 

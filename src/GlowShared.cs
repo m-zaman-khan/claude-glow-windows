@@ -16,7 +16,7 @@ using System.Threading;
 // The release version. Bump it together with CHANGELOG.md; the tag is "v" + Text.
 public static class GlowVersion
 {
-    public const string Text = "1.0.0";
+    public const string Text = "1.0.1";
 }
 
 public static class GlowArgs
@@ -289,6 +289,13 @@ public static class GlowState
     // spent: how many finished turns past grace + TTL it skipped, for SweepSpent.
     public static List<WaitingSession> ListSessions(string sd, GlowConfig cfg, DateTime utcNow, Dictionary<string, ClaudeSessionInfo> claude, out int spent)
     {
+        return ListSessions(sd, cfg, utcNow, claude, out spent, DateTime.MaxValue);
+    }
+
+    // presentUtc: when someone was last at the screen. A finished turn that lit
+    // after that was seen by nobody, so it stays listed and visible past its TTL.
+    public static List<WaitingSession> ListSessions(string sd, GlowConfig cfg, DateTime utcNow, Dictionary<string, ClaudeSessionInfo> claude, out int spent, DateTime presentUtc)
+    {
         List<WaitingSession> list = new List<WaitingSession>();
         spent = 0;
         FileInfo[] files;
@@ -302,7 +309,7 @@ public static class GlowState
                 TimeSpan age = utcNow - fi.LastWriteTimeUtc;
                 if (age < TimeSpan.Zero) age = TimeSpan.Zero;
                 bool done = f.EndsWith(".done", StringComparison.OrdinalIgnoreCase);
-                if (done && Spent(age, cfg)) { spent++; continue; }
+                if (done && Spent(age, cfg) && Seen(fi.LastWriteTimeUtc, cfg, presentUtc)) { spent++; continue; }
 
                 WaitingSession s = new WaitingSession();
                 s.File = f;
@@ -333,11 +340,18 @@ public static class GlowState
     // Deletes spent finished turns; returns how many.
     public static int SweepSpent(string sd, GlowConfig cfg, DateTime utcNow)
     {
+        return SweepSpent(sd, cfg, utcNow, DateTime.MaxValue);
+    }
+
+    // Keeps the ones nobody was there to see (see ListSessions).
+    public static int SweepSpent(string sd, GlowConfig cfg, DateTime utcNow, DateTime presentUtc)
+    {
         int n = 0;
         try {
             foreach (string f in Directory.GetFiles(GlowPaths.Sessions(sd), "*.done")) {
                 try {
-                    if (Spent(utcNow - System.IO.File.GetLastWriteTimeUtc(f), cfg)) {
+                    DateTime at = System.IO.File.GetLastWriteTimeUtc(f);
+                    if (Spent(utcNow - at, cfg) && Seen(at, cfg, presentUtc)) {
                         System.IO.File.Delete(f);
                         n++;
                     }
@@ -385,6 +399,12 @@ public static class GlowState
 
     // A finished turn past grace + TTL. In double: two large ints overflow.
     static bool Spent(TimeSpan age, GlowConfig cfg) { return age.TotalMilliseconds >= (double)cfg.GraceMs + cfg.DoneTtlMs; }
+
+    // Someone was at the screen once a finished turn written at writtenUtc lit up.
+    static bool Seen(DateTime writtenUtc, GlowConfig cfg, DateTime presentUtc)
+    {
+        return presentUtc == DateTime.MaxValue || writtenUtc.AddMilliseconds(cfg.GraceMs) <= presentUtc;
+    }
 
     public static void Dismiss(string sd, string key)
     {

@@ -2,6 +2,12 @@
 
 Each version's changes, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.0.1] - 2026-12-18
+
+### Fixed
+
+- A finished turn now stays lit while nobody is at the computer, instead of glowing for 5 s to an empty room. The first key press, mouse move or unlock gives it one more 5 s, then it fades. Before, the glow came back only after 2 minutes of no input, and a turn that finished sooner was lost.
+
 ## [1.0.0] - 2026-12-14
 
 The first public release.
@@ -32,4 +38,5 @@ The first public release.
 - Step-by-step install output; re-running it updates and keeps your settings.
 - Uninstall from the app, from Windows Settings > Apps, or with one command.
 
+[1.0.1]: https://github.com/m-zaman-khan/claude-glow-windows/releases/tag/v1.0.1
 [1.0.0]: https://github.com/m-zaman-khan/claude-glow-windows/releases/tag/v1.0.0

@@ -180,9 +180,13 @@ static class Glow
     static string _lastError = "";
     static int _errorRepeat;
     static Mutex _mutex;                           // must outlive Main; a local is collectable
-    // Away: locked, or no input for this long (-AwayTestMs, for the tests).
-    static uint _awayMs = 120000;
-    static bool _locked, _away;
+    // When someone was last at the screen: their last key or mouse input, or an
+    // unlock; nothing while locked. -AwayTestMs n counts anyone idle under n ms as
+    // still there, so tests without input see the plain TTL.
+    static uint _awayMs;
+    static bool _locked;
+    static DateTime _presentUtc = DateTime.MinValue, _presentBefore = DateTime.MinValue;
+    static int _held;
     static Dictionary<string, ClaudeSessionInfo> _claude = new Dictionary<string, ClaudeSessionInfo>();
     static int _claudeAt;
     static bool _claudeStale = true;
@@ -861,19 +865,26 @@ static class Glow
     }
 
     // ---------------------------------------------------------- presence
-    // While you are away, spent finished turns are kept, and on your return
-    // re-dated to glow once more. Blocks never expire, so need nothing.
+    // A finished turn that lit while nobody was there stays lit (GlowState holds
+    // it); once someone is back it is re-dated to glow for one more TTL. Blocks
+    // never expire, so need nothing.
     static void Presence(DateTime now)
     {
-        LASTINPUTINFO li = new LASTINPUTINFO();
-        li.cbSize = (uint)Marshal.SizeOf(typeof(LASTINPUTINFO));
-        bool idle = GetLastInputInfo(ref li) && unchecked((uint)Environment.TickCount - li.dwTime) >= _awayMs;
-        bool away = _locked || idle;
-        if (_away && !away) {
+        if (!_locked) {
+            LASTINPUTINFO li = new LASTINPUTINFO();
+            li.cbSize = (uint)Marshal.SizeOf(typeof(LASTINPUTINFO));
+            if (GetLastInputInfo(ref li)) {
+                uint idle = unchecked((uint)Environment.TickCount - li.dwTime);
+                DateTime at = idle < _awayMs ? now : now.AddMilliseconds(-(double)idle);
+                if (at > _presentUtc) _presentUtc = at;
+            }
+        }
+        if (_held > 0 && _presentUtc > _presentBefore) {
             int n = GlowState.ReshowSpent(_sd, _cfg, now);
+            _presentUtc = now;      // the re-dated turns lit just now, and someone is here
             if (n > 0) Log(string.Format(CultureInfo.InvariantCulture, "back    re-showing {0} finished turn(s)", n));
         }
-        _away = away;
+        _presentBefore = _presentUtc;
     }
 
     // ---------------------------------------------------------- sessions
@@ -912,9 +923,12 @@ static class Glow
             DateTime now = DateTime.UtcNow;
             Presence(now);
             int spent;
-            List<WaitingSession> list = GlowState.ListSessions(_sd, _cfg, now, _claude, out spent);
-            if (spent > 0 && !_away) GlowState.SweepSpent(_sd, _cfg, now);
-            if (CheckSessions(list)) list = GlowState.ListSessions(_sd, _cfg, now, _claude, out spent);
+            List<WaitingSession> list = GlowState.ListSessions(_sd, _cfg, now, _claude, out spent, _presentUtc);
+            if (spent > 0) GlowState.SweepSpent(_sd, _cfg, now, _presentUtc);
+            if (CheckSessions(list)) list = GlowState.ListSessions(_sd, _cfg, now, _claude, out spent, _presentUtc);
+            _held = 0;
+            foreach (WaitingSession s in list)
+                if (s.Kind == WaitKind.Done && s.Age.TotalMilliseconds >= (double)_cfg.GraceMs + _cfg.DoneTtlMs) _held++;
             bool pauseFile;
             bool paused = CheckPause(now, out pauseFile);
             Alerts(list, paused, now);
@@ -1272,7 +1286,7 @@ static class Glow
             case WM_WTSSESSION_CHANGE:
                 int change = (int)w.ToInt64();
                 if (change == WTS_SESSION_LOCK) _locked = true;
-                else if (change == WTS_SESSION_UNLOCK) _locked = false;
+                else if (change == WTS_SESSION_UNLOCK) { _locked = false; _presentUtc = DateTime.UtcNow; }
                 return IntPtr.Zero;
             case WM_DISPLAYCHANGE:
                 _screenSig = "";                 // rebuild on the next sync tick, once the layout settles

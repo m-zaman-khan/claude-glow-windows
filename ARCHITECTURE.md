@@ -42,7 +42,7 @@ There are two kinds of waiting:
 | | Default colour | Meaning | Glows |
 | --- | --- | --- | --- |
 | **Blocked** | orange `#FF7300` | Claude can't continue without you | until you deal with it |
-| **Answer ready** | blue `#3D9BFF` | Claude finished its turn | for `doneTtlMs` (5 s), then fades |
+| **Answer ready** | blue `#3D9BFF` | Claude finished its turn | for `doneTtlMs` (5 s), then fades; held while nobody is there |
 
 When both are waiting, blocked wins.
 
@@ -61,7 +61,7 @@ When both are waiting, blocked wins.
 Which window has focus plays no part in the rule. One editor process can host several chat tabs, and a terminal in another window can host a session too, so "a Claude window is in front" doesn't mean you can see the session that is asking. The rule depends only on how long a session has waited:
 
 - **Grace.** Both kinds glow only after `graceMs` (3 s), so answering straight away never flashes.
-- **Away.** While you are away (locked, or no input for 2 minutes), answer-ready markers are kept instead of expiring. When you return, each one glows again for one TTL.
+- **Away.** An answer-ready glow that has had no keyboard or mouse input since it lit, or that lit while the screen was locked, stays lit and its marker is kept. The first input or an unlock gives it one more TTL, then it fades. Someone at the computer sees the plain 5 s.
 - **Dead sessions.** Claude Code keeps `<config dir>\sessions\<pid>.json` for each running session. While anything is waiting, the overlay reads those files about every 5 s. It sweeps a block whose process has died, or whose pid now belongs to a newer process. A block with no session file is kept (WSL, older versions). Answer-ready markers are never swept this way, because `claude -p` exits the moment its turn ends. The overlay only ever reads Claude Code's files.
 
 ## Overlay

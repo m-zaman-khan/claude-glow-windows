@@ -238,6 +238,22 @@ try {
     Check '  and it then expires as normal'            ([GlowState]::SweepSpent($tmp, $cfg, $now.AddMilliseconds($cfg.DoneTtlMs)) -eq 1)
     Get-ChildItem -LiteralPath $ses -File | Remove-Item -Force
 
+    Write-Host 'unseen: a finished turn nobody was there for is held'
+    $held = Join-Path $ses 'held.done'; $seen = Join-Path $ses 'seen.done'
+    foreach ($f in $held, $seen) { [IO.File]::WriteAllText($f, '') }
+    Age $seen 900; Age $held 600            # both long past grace + TTL
+    $now = [DateTime]::UtcNow
+    # Someone was last there after the older one lit, and before the newer one did.
+    $presentAt = $now.AddSeconds(-700)
+    $spentOut = 0
+    $l = @([GlowState]::ListSessions($tmp, $cfg, $now, $null, [ref] $spentOut, $presentAt))
+    $h = $l | Where-Object { $_.Key -eq 'held' }
+    Check 'one that lit after you were last there stays listed and visible' ($null -ne $h -and $h.Visible)
+    Check '  one you were there for has expired'       ($null -eq ($l | Where-Object { $_.Key -eq 'seen' }) -and $spentOut -eq 1)
+    Check '  SweepSpent deletes only the seen one'     ([GlowState]::SweepSpent($tmp, $cfg, $now, $presentAt) -eq 1 -and (Test-Path $held) -and -not (Test-Path $seen))
+    Check '  without a presence time nothing is held'  (@([GlowState]::ListSessions($tmp, $cfg, $now)).Count -eq 0)
+    Get-ChildItem -LiteralPath $ses -File | Remove-Item -Force
+
     Write-Host 'sound and do not disturb'
     Check 'accepts notifications (5): sound plays'     (-not [GlowState]::DoNotDisturb(5))
     Check 'every other state holds it'                 (@(1, 2, 3, 4, 6, 7 | Where-Object { -not [GlowState]::DoNotDisturb($_) }).Count -eq 0)

@@ -19,7 +19,7 @@ irm https://raw.githubusercontent.com/m-zaman-khan/claude-glow-windows/main/inst
 Using Command Prompt, or want options? See [Install](#install).
 
 - **Orange** while Claude needs you: a permission prompt, a question, or an MCP server asking you something. It stays until you deal with it.
-- **Blue** for a few seconds when Claude has finished and its answer is ready.
+- **Blue** for a few seconds when Claude has finished and its answer is ready. If you're away from the keyboard, it stays lit until you're back.
 
 Work in another window and still know the moment Claude needs you: no taskbar flashing, no context switch. Each moment can also play a sound or show a Windows notification, and clicking a waiting session brings its window to the front.
 
